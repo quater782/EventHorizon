@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>Event Horizon</string>
+<key>CFBundleDisplayName</key><string>Event Horizon</string>
+<key>CFBundleExecutable</key><string>EventHorizon</string>
+<key>CFBundleIdentifier</key><string>io.github.quater782.EventHorizon</string>
+<key>CFBundleIconFile</key><string>Horizon.icns</string>
+<key>CFBundleVersion</key><string>331</string>
+<key>CFBundleShortVersionString</key><string>3.3.1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSInputMonitoringUsageDescription</key><string>只用实体按键位置驱动键帽动画，不读取输入的文字、不保存按键历史。</string>
+</dict></plist>

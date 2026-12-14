@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <PublishAot>true</PublishAot>
+    <NativeLib>Shared</NativeLib>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <OptimizationPreference>Speed</OptimizationPreference>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Scene.cs;../Orbit.cs;../Motion.cs;../Speed.cs;../Escape.cs;../Arc.cs" />
+    <EmbeddedResource Include="../scene.bin" LogicalName="scene" />
+    <EmbeddedResource Include="../lens.bin" LogicalName="lens" />
+    <EmbeddedResource Include="../escape.bin" LogicalName="escape" />
+  </ItemGroup>
+</Project>

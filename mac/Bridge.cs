@@ -1,0 +1,68 @@
+using System;
+using System.Runtime.InteropServices;
+
+internal static class Pet { internal const double Period=1000.0/30; }
+internal static unsafe class Native
+{
+    internal static void Copy(void* dst,void* src,int count) =>
+        Buffer.MemoryCopy(src,dst,count,count);
+}
+internal sealed class Probe
+{
+    internal int starts,first,completed;
+    internal void Begin(int n) { starts++; }
+    internal void First(double time) { first++; }
+    internal void End(int frames,int stages) { if(stages==63 && frames>=110) completed++; }
+}
+
+public static unsafe class Bridge
+{
+    static Scene scene;
+    // macOS virtual hardware positions to the shared scan-code layout.
+    static readonly int[] keys = {
+        30,31,32,33,35,34,44,45,46,47,86,48,16,17,18,19,
+        21,20,2,3,4,5,7,6,13,10,8,12,9,11,27,24,
+        22,26,23,25,28,38,36,40,37,39,43,51,53,49,50,52,
+        15,57,41,14,284,1,347,347,42,58,56,29,54,312,285,349,
+        87,83,0,55,0,78,0,69,0,0,0,309,284,0,74,88,
+        0,13,82,79,80,81,75,76,77,71,0,72,73,43,13,83,
+        63,64,65,61,66,67,0,87,57,311,0,70,0,68,349,88,
+        0,325,338,327,329,339,62,335,60,337,59,331,333,336,328,0
+    };
+    [UnmanagedCallersOnly(EntryPoint="eh_init")]
+    public static int Init(int test)
+    {
+        try {
+            scene=new Scene();
+            if(test!=0){scene.Seed(5391);scene.Test=new Probe();}
+            return 1;
+        } catch(Exception ex) { Console.Error.WriteLine(ex); return 0; }
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_key")]
+    public static void Key(int code,int up,double now)
+    {
+        if((uint)code>=keys.Length || keys[code]==0) return;
+        int k=keys[code];
+        scene.Make(k&127,(k>=256?2:0)|(up&1),0,now);
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_options")]
+    public static void Options(int rate,int hide,int pause,double now)
+    {
+        if(scene.Hidden!=(hide!=0)) scene.ShowBoard(hide==0);
+        if(scene.Paused!=(pause!=0)) {
+            scene.Clear(); scene.SyncClock(now); scene.Paused=pause!=0;
+        }
+        scene.Rate=rate;
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_frame")]
+    public static int Frame(uint* data,double now,int x,int y)
+    {
+        scene.Hover=scene.Hit(x,y);
+        scene.Draw(data,now);
+        return scene.Active?1:0;
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_button")]
+    public static int Button(int x,int y) => scene.Control(x,y);
+    [UnmanagedCallersOnly(EntryPoint="eh_count")]
+    public static int Count(int n) => n==0?scene.Test.starts:n==1?scene.Test.first:scene.Test.completed;
+}
