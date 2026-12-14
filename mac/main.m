@@ -63,7 +63,7 @@ static CGEventRef keyEvent(CGEventTapProxy proxy,CGEventType type,CGEventRef ev,
     }
     return ev;
 }
-static void listen(void) {
+static void updateListening(void) {
     if(tap) {
         CFRunLoopRemoveSource(CFRunLoopGetMain(),events,kCFRunLoopCommonModes);
         CFRelease(events); CFMachPortInvalidate(tap); CFRelease(tap); tap=NULL;
@@ -85,7 +85,7 @@ static void listen(void) {
 @property(nonatomic) int activeButton;
 @property(nonatomic) int lastHover;
 @property(nonatomic) double permissionCheck;
-@property(nonatomic) BOOL flying;
+
 @end
 @implementation PetView
 - (BOOL)acceptsFirstMouse:(NSEvent*)e {return YES;}
@@ -104,7 +104,7 @@ static void listen(void) {
 }
 - (void)refresh:(NSTimer*)timer {
     double t=now();
-    if(!paused && !tap && t>_permissionCheck) { _permissionCheck=t+3000;listen(); }
+    if(!paused && !tap && t>_permissionCheck) { _permissionCheck=t+3000;updateListening(); }
     NSPoint p=self.local;
     int x=p.x,y=p.y;
     BOOL hit=(unsigned)x<W && (unsigned)y<(hidden?304:H) && (pixels[y*W+x]>>24)>32;
@@ -113,7 +113,7 @@ static void listen(void) {
     if(!hover && x>=86 && x<430 && y>=308 && y<428) hover=3;
     if(timer && paused && _lastHover==hover) return;
     _lastHover=hover;
-    _flying=eh_frame(pixels,t,x,y);
+    eh_frame(pixels,t,x,y);
     self.needsDisplay=YES;
 }
 - (void)options {
@@ -135,8 +135,10 @@ static void listen(void) {
         return;
     }
     if(tag==6){
-        paused=!paused;listen();
-        _timer.fireDate=[NSDate date];
+        paused=!paused;updateListening();
+        [_timer invalidate];
+        _timer=[NSTimer timerWithTimeInterval:paused?0.2:1.0/30 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
+        [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
     }
     if(tag==7) hidden=!hidden;
     if(tag>=50)zoom=(int)tag;
@@ -190,6 +192,7 @@ int main(int argc,char **argv) {
         [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
         if([NSRunningApplication runningApplicationsWithBundleIdentifier:NSBundle.mainBundle.bundleIdentifier].count>1)return 0;
         if(!eh_init(0))return 2;
+        BOOL verify=argc==2 && !strcmp(argv[1],"--window-check");
         NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
         [d registerDefaults:@{@"rate":@2,@"zoom":@100}];
         rate=(int)[d integerForKey:@"rate"];if(rate<0 || rate>4)rate=2;
@@ -206,6 +209,16 @@ int main(int argc,char **argv) {
         v.status=[NSStatusBar.systemStatusBar statusItemWithLength:NSVariableStatusItemLength];
         v.status.button.title=@"◉";v.status.button.toolTip=@"Event Horizon";
         v.status.button.target=v;v.status.button.action=@selector(showControls:);
+        if(verify) {
+            for(int z=50;z<=100;z+=25) for(int h=0;h<=1;h++) {
+                zoom=z;hidden=h;v.permissionCheck=INFINITY;[v options];
+                if(panel.visible || [panel isKeyWindow] || panel.level!=NSFloatingWindowLevel ||
+                    !(panel.styleMask & NSWindowStyleMaskNonactivatingPanel) || tap ||
+                    fabs(panel.frame.size.width-W*z/100.)>1) return 5;
+            }
+            printf("hidden nonactivating panel, floating level, six layout combinations, no input tap OK\n");
+            return 0;
+        }
         [v options];
         [panel setFrameOrigin:NSMakePoint(NSMaxX(r)-panel.frame.size.width-18,NSMinY(r)+18)];
         [panel orderFrontRegardless];
@@ -213,7 +226,7 @@ int main(int argc,char **argv) {
             [d setBool:YES forKey:@"requested"];
             CGRequestListenEventAccess();
         }
-        listen();
+        updateListening();
         v.timer=[NSTimer timerWithTimeInterval:1.0/30 target:v selector:@selector(refresh:) userInfo:nil repeats:YES];
         [NSRunLoop.mainRunLoop addTimer:v.timer forMode:NSRunLoopCommonModes];
         [NSApp run];

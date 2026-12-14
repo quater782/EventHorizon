@@ -27,4 +27,5 @@ exe="$app/Contents/MacOS/EventHorizon"
 file "$exe" | tee test.txt
 otool -L "$exe" | tee -a test.txt
 "$exe" --test | tee -a test.txt
+"$exe" --window-check | tee -a test.txt
 shasum -a 256 EventHorizon-macOS-arm64.zip | tee -a test.txt
