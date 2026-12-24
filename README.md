@@ -54,4 +54,9 @@
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE) · [Earlier MIT notice / 历史版本许可](LICENSE-MIT-previous.txt)
+
+## 自动抓取 / Automated access
+
+[禁止 Anthropic / Claude 抓取、索引及训练使用 · No crawling, indexing or training by Anthropic / Claude](NO-CLAUDE.md)  
+自有部分适用 [MITNC-1.0](LICENSE) · Applies only to original work solely owned by quater782. Third-party terms remain unchanged.
