@@ -27,9 +27,9 @@ internal sealed unsafe partial class Scene
     {
         arcBudget=Draft?0:Refining?1:3;
     }
-    void InvalidateArcs()
+    void InvalidateArcs(bool moved=true)
     {
-        foreach(var p in paths) if(p!=null) p.Row[0]=-1;
+        if(moved)foreach(var p in paths) if(p!=null) p.Row[0]=-1;
         if(arcPalette==Palette) return;
         arcPalette=Palette;
         // Precompute the appearance of a cool, tapered caustic. The toe of

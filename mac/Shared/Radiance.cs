@@ -78,7 +78,12 @@ internal sealed unsafe partial class Scene
     internal bool Refining { get {return refine>=0;} }
     internal void FinishOrbit()
     {
-        if(Draft && refine<0) refine=0;
+        if(Draft && refine<0){
+            Array.Clear(lightField,0,lightField.Length);
+            Array.Clear(glare,0,glare.Length);
+            Array.Clear(foreground,0,foreground.Length);
+            refine=0;
+        }
     }
     void Polish()
     {
@@ -103,8 +108,10 @@ internal sealed unsafe partial class Scene
         }
         Film();
         refine=-1;
-        Array.Clear(lightField,0,n);Array.Clear(foreground,0,n);
-        Array.Clear(glare,0,n);
+        if(!Draft){
+            Array.Clear(lightField,0,n);Array.Clear(foreground,0,n);
+            Array.Clear(glare,0,n);
+        }
         TraceRows(0,SkyRows,Draft);
         ResolveSky();
     }
@@ -120,7 +127,7 @@ internal sealed unsafe partial class Scene
             int k=y*Width+x;
             double dx=x+.5-Cx,dy=y+.5-Cy,d=Math.Sqrt(dx*dx+dy*dy);
             if(d>rs*10.55)continue;
-            Light m=TracePixel(dx,dy,d,radius,rs);
+            Light m=TracePixel(dx,dy,d,radius,rs,quick);
             if(!quick && (m.opacity>0 || Math.Abs(d-radius)<6))
             {
                 // A rotated four-sample footprint suppresses subpixel disk banding.
@@ -139,12 +146,12 @@ internal sealed unsafe partial class Scene
             glare[k]=Math.Min(3,m.flux+m.ring);
         }
     }
-    void ResolveSky()
+    void ResolveSky(bool reuse=false)
     {
         int n=Width*SkyRows,step=Draft?2:1;
         double radius=ViewRadius;
         Array.Clear(idle,0,n);
-        if(!Draft)
+        if(!Draft && !reuse)
         {
         BlurLight(glare,blur,Width,SkyRows,3,false);
         BlurLight(blur,glare,Width,SkyRows,3,true);
@@ -162,9 +169,10 @@ internal sealed unsafe partial class Scene
             int k=y*Width+x;
             var l=lightField[k];
             double dx=x+.5-Cx,dy=y+.5-Cy,d=Math.Sqrt(dx*dx+dy*dy);
+            if(Draft && d>radius*(10.55/LightCone.Critical))continue;
             double radial=Ease((d-radius+8)/11);
             double taper=Ease((Math.Min(x,Width-1-x)-7)/25.0)*Ease((Math.Min(y,SkyRows-1-y)-7)/24.0);
-            double halo=glare[k]*(Draft?.11:.155)*radial;
+            double halo=glare[k]*(Draft?.095:.155)*radial;
             double baseLight=l.ring*Ease((d-radius+9)/6)+halo;
             // Near the critical curve one pixel covers many orbits. Integrate
             // its unresolved light instead of flashing one texture address.
@@ -175,33 +183,98 @@ internal sealed unsafe partial class Scene
             int heat=(int)(63*Clamp01(l.thermal+.012));
             uint dim=Expose(.19*contrast*l.flux+baseLight,heat,cover,taper);
             uint bright=Expose(2.50*contrast*l.flux+baseLight,heat,cover,taper);
-            if(!Draft && bright!=dim && l.flux>.005)
+            if(bright!=dim && l.flux>.005)
                 rays[rayCount++]=new Ray{Pixel=k,UV=l.uv,Dim=dim,Bright=bright};
             idle[k]=Mix(dim,bright,128);
         }
         if(Draft)
         {
-            for(int y=0;y<SkyRows-1;y+=2)
-            for(int i=y*Width;i<(y+1)*Width-2;i+=2)
-            {
-                idle[i+1]=Mix(idle[i],idle[i+2],128);
-                idle[i+Width]=Mix(idle[i],idle[i+Width*2],128);
-                idle[i+Width+1]=Mix(idle[i+1],Mix(idle[i+Width*2],idle[i+Width*2+2],128),128);
-            }
+            // A photon's caustic is thinner than the moving camera grid.
+            // Cover only the narrow annulus at full raster resolution.
+            PrepareRim(radius);
+
         }
-        lensCount=0;
+        if(!reuse)lensCount=0;
     }
 
+    struct RimSample
+    {
+        internal int pixel;
+        internal uint light;
+    }
+    readonly RimSample[] rimSpans=new RimSample[4096];
+    int rimCount;
+    void PrepareRim(double radius)
+    {
+        rimCount=0;
+        int limit=(int)(radius+4);
+        for(int j=-limit;j<=limit;j++)
+        for(int i=-limit;i<=limit;i++)
+        {
+            double dx=i+.5,dy=j+.5;
+            double d=Math.Sqrt(dx*dx+dy*dy);
+            double gap=Math.Abs(d-radius);
+            if(gap>3.5)continue;
+            int k=(Cy+j)*Width+Cx+i;
+            int near=(Cy+j&~1)*Width+(Cx+i&~1);
+            double side=(dx*cr+dy*sr)/d;
+            double depth=lightField[near].occ;
+            double strength=(1.04-.19*side)*(1-.94*depth);
+            double spec=1/(1+gap*gap*1.23);
+            double veil=.48*Ease((3.5-gap)/3.5);
+            uint core=Mix(Pearl,Mix(Warm,0xffffffff,160),(uint)(256*Ease(.5+.53*side)));
+            core=Mix(core,0xfffffff7,(uint)(140*spec));
+            uint light=Scale(core,(uint)(256*Clamp01((.91*spec+veil)*strength)));
+            rimSpans[rimCount++]=new RimSample{pixel=k,light=light};
+        }
+    }
+    void Reconstruct(uint* dst)
+    {
+        for(int y=0;y<SkyRows-1;y+=2)
+        {
+            uint* a=dst+y*Width;
+            for(int x=0;x<Width-2;x+=2)
+            {
+                uint h=Mix(a[x],a[x+2],128);
+                a[x+1]=h;
+                a[x+Width]=Mix(a[x],a[x+Width*2],128);
+                a[x+Width+1]=Mix(h,Mix(a[x+Width*2],a[x+Width*2+2],128),128);
+            }
+        }
+        for(int i=0;i<rimCount;i++)
+        {
+            int k=rimSpans[i].pixel;
+            dst[k]=Over(dst[k],rimSpans[i].light);
+        }
+    }
     Light TraceOffset(double dx,double dy,double radius,double rs)
     {
         return TracePixel(dx,dy,Math.Sqrt(dx*dx+dy*dy),radius,rs);
     }
-    Light TracePixel(double dx,double dy,double d,double radius,double rs)
+    static readonly double[] octant=MakeOctant();
+    static double[] MakeOctant()
+    {
+        var a=new double[2049];
+        for(int i=0;i<=2048;i++)a[i]=Math.Atan(i/2048.0);
+        return a;
+    }
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    static double Azimuth(double y,double x)
+    {
+        double u=Math.Abs(x),v=Math.Abs(y);
+        double t=(v>u?u/v:v/u)*2048;
+        int i=(int)t;
+        double a=i>=2048?Math.PI/4:octant[i]+(octant[i+1]-octant[i])*(t-i);
+        if(v>u)a=Math.PI/2-a;
+        if(x<0)a=Math.PI-a;
+        return y<0?-a:a;
+    }
+    Light TracePixel(double dx,double dy,double d,double radius,double rs,bool quick=false)
     {
             double b=d/rs;
             if(b>10.55) return new Light();
             double ca=(dx*cr+dy*sr)/d,sa=(dy*cr-dx*sr)/d;
-            double phi=Math.Atan2(si,sa*ci);
+            double phi=Azimuth(si,sa*ci);
             double col=LightCone.Column(b);
             double power=0,temp=0,opacity=0,near=0;
             int uv=0;
@@ -212,10 +285,12 @@ internal sealed unsafe partial class Scene
                 if(u<=1/9.76 || u>=1/2.94) continue;
                 double r=1/u;
                 double sin=si/Math.Sqrt(si*si+sa*sa*ci*ci),cos=sa*ci*sin/si;
-                double az=Math.Atan2(sa,ca*si)+order*Math.PI;
+                double az=Azimuth(sa,ca*si)+order*Math.PI;
                 double g=Math.Sqrt(1-1.5*u)/(1+b*ca*ci*u*Math.Sqrt(.5*u));
                 // Phase locked radial structure. Distant filaments are band limited.
-                double f=1+.20*Math.Sin(16*r+1.8*Math.Sin(az))+.12*Math.Cos(39*r)+.065*Math.Sin(78*r);
+                // Filter out radial harmonics that alias on the interactive grid.
+                double f=quick?1+.135*Math.Sin(9*r+1.8*sa*sin/si*((order&1)==0?1:-1)):
+                    1+.20*Math.Sin(16*r+1.8*Math.Sin(az))+.12*Math.Cos(39*r)+.065*Math.Sin(78*r);
                 double weight=Ease((r-2.94)/.32)*Ease((9.76-r)/2.8)*(order==0?1:.87);
                 double e=1.47*15.21*u*u*g*g*f;
                 power=Lerp(power,e,weight);
@@ -230,7 +305,7 @@ internal sealed unsafe partial class Scene
                 if(order==0) near=weight*Ease((cos-.03)/.47);
             }
             double gap=Math.Abs(d-radius);
-            double ring=(3.1*Math.Exp(-gap/.55)+.31*Math.Exp(-gap/2.25)+
+            double ring=gap>21?0:quick?.125*Ease((5-gap)/5):(3.1*Math.Exp(-gap/.55)+.31*Math.Exp(-gap/2.25)+
                          .12*Math.Exp(-Math.Abs(d-radius*1.047)/.62))*(1-.42*ca)*(1-.96*near);
             return new Light{flux=(float)power,thermal=(float)Lerp(.45-.33*ca,temp,opacity),
                 ring=(float)ring,opacity=(float)opacity,uv=uv,occ=(float)near};

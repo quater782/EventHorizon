@@ -167,13 +167,16 @@ internal sealed unsafe partial class Scene
                 }
                 continue;
             }
-            for(int x=left;x<right;x++,pos++,u+=ux,v+=vx)
+            int px=(int)(u*65536),py=(int)(v*65536);
+            int stepX=(int)(ux*65536),stepY=(int)(vx*65536);
+            int maxX=(w-1)<<16,maxY=(h-1)<<16;
+            for(int x=left;x<right;x++,pos++,px+=stepX,py+=stepY)
             {
-                if(u<0 || v<0 || u>=w-1 || v>=h-1) continue;
-                int i=(int)u,j=(int)v;
+                if((uint)px>=maxX || (uint)py>=maxY)continue;
+                int i=px>>16,j=py>>16;
                 uint* tex=mat.Tex+j*w+i;
-                uint frac=(uint)((u-i)*256);
-                uint color=Mix(Mix(tex[0],tex[1],frac),Mix(tex[w],tex[w+1],frac),(uint)((v-j)*256));
+                uint frac=(uint)(px>>8)&255;
+                uint color=Mix(Mix(tex[0],tex[1],frac),Mix(tex[w],tex[w+1],frac),(uint)(py>>8)&255);
                 if(color==0) continue;
                 if(mat.Cool!=0) color=Illuminate(color,j,h,mat.Cool);
                 if(mat.Light!=0)

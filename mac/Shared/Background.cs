@@ -8,49 +8,93 @@ internal sealed unsafe partial class Scene
     struct Refraction
     {
         internal int output,source;
-        internal byte fx,fy,mix,transmit;
+        internal byte fx,fy,mix,transmit,block;
+        internal sbyte aaX,aaY;
     }
     Refraction[] lens;
     uint[] refracted;
     int lensCount,sourceWidth,sourceHeight;
-    internal bool HasBackdrop {get{return refracted!=null && lensCount>0;}}
+    internal bool BackgroundChanged {get;private set;}
+    internal bool Emitter(int x,int y)
+    {
+        if((uint)x>=Width || (uint)y>=SkyRows)return false;
+        uint p=idle[y*Width+x];
+        return (p>>24)>250 && ((p>>8)&255)>38;
+    }
+    bool liveBackdrop;
+    internal bool HasBackdrop {get{return liveBackdrop && lensCount>0;}}
     internal void ForgetBackdrop()
     {
-        if(refracted!=null) Array.Clear(refracted,0,refracted.Length);
+        if(refracted!=null){
+            Array.Clear(refracted,0,refracted.Length);
+            if(portal!=null) Array.Clear(portal,0,portal.Length);
+        }
+        BackgroundChanged=false;
+        // Keep the geometry through hover/typing transitions, never pixels.
+        liveBackdrop=false;
+    }
+    internal void DropLensCache()
+    {
+        ForgetBackdrop();
         refracted=null;lens=null;
         lensCount=sourceWidth=sourceHeight=0;
+    }
+    struct Bend
+    {
+        internal float outer,delta,opacity,light;
     }
     void BuildBackground()
     {
         lensCount=0;
         if(sourceWidth==0 || Draft) return;
         if(lens==null) lens=new Refraction[Width*SkyRows];
+        // Trace one radial profile at 1/16 pixel spacing, then reuse it for
+        // every direction. The most expensive functions leave the pixel loop.
         double r=ViewRadius;
+        int limit=(int)(r*3.48*16)+2;
+        Bend* profile=stackalloc Bend[limit];
+        for(int i=(int)(r*16);i<limit;i++)
+        {
+            double d=i/16.0;
+            double angle=LightCone.Deflection(LightCone.Column(d*LightCone.Critical/r));
+            double outer=Ease((3.48-d/r)/1.28);
+            double near=Ease((d/r-1.015)/.25);
+            double trust=Ease((Math.Cos(angle)+.82)/.75);
+            double delta=(Math.Cos(angle*.71)-1)-r/d*(.86+.42*near)*Math.Sin(angle);
+            profile[i]=new Bend{outer=(float)outer,delta=(float)delta,
+                opacity=(float)(trust*Ease((d-r-1)/5)),light=(float)(124+131*near)};
+        }
         for(int y=1;y<SkyRows-1;y++)
         for(int x=1;x<Width-1;x++)
         {
             double dx=x+.5-Cx,dy=y+.5-Cy,d=Math.Sqrt(dx*dx+dy*dy);
             if(d<=r+.8 || d>=r*3.48) continue;
             int k=y*Width+x;
-            double angle=LightCone.Deflection(LightCone.Column(d*LightCone.Critical/r));
-            // Finite-distance, bounded screen projection. The secondary image
-            // crosses the optical axis. Back-facing rays see the dark sky.
-            double outer=Ease((3.48-d/r)/1.28);
-            double near=Ease((d/r-1.015)/.25);
-            double trust=Ease((Math.Cos(angle)+.82)/.75);
-            double delta=r*(.86+.42*near)*Math.Sin(angle)*outer;
-            double radius=d*Math.Cos(angle*outer*.71)-delta;
-            double u=(Cx+radius*dx/d)*sourceWidth/Width-.5;
-            double v=(Cy+radius*dy/d)*sourceHeight/SkyRows-.5;
+            double pos=d*16;
+            int address=(int)pos;
+            Bend a=profile[address],b=profile[address+1];
+            double f=pos-address;
+            double outer=Lerp(a.outer,b.outer,f);
+            // Fade displacement first. Fading two differently positioned text
+            // layers instead leaves duplicate glyphs near the edge of the patch.
+            double edge=Ease(Math.Min(Math.Min(x,Width-1-x),Math.Min(y,SkyRows-1-y))/48.0);
+            double field=outer*edge;
+            double scale=1+field*Lerp(a.delta,b.delta,f);
+            double u=(Cx+scale*dx)*sourceWidth/Width-.5;
+            double v=(Cy+scale*dy)*sourceHeight/SkyRows-.5;
             if(u<0 || u>=sourceWidth-1 || v<0 || v>=sourceHeight-1) continue;
             int i=(int)u,j=(int)v;
-            double edge=Ease(Math.Min(Math.Min(x,Width-1-x),Math.Min(y,SkyRows-1-y))/22.0);
-            double opacity=outer*trust*edge*Ease((d-r-1)/5);
+            double opacity=Ease(field/.075)*Lerp(a.opacity,b.opacity,f);
             double pass=1-lightField[k].opacity;
             if(opacity<.01 || pass<=.01) continue;
+            // Only the compressed inner image and the short feather at
+            // the screen edge have a large footprint in the source texture.
+            bool filter=(d<r*1.43 || edge<.98) && i>0 && j>0 &&
+                i<sourceWidth-2 && j<sourceHeight-2 && sourceWidth>160;
             lens[lensCount++]=new Refraction{output=k,source=j*sourceWidth+i,
                 fx=(byte)((u-i)*256),fy=(byte)((v-j)*256),
-                mix=(byte)(255*opacity*pass),transmit=(byte)(112+139*near)};
+                aaX=(sbyte)(filter?Math.Round(dx/d):0),aaY=(sbyte)(filter?Math.Round(dy/d):0),
+                mix=(byte)(255*opacity),block=(byte)(255*(1-pass)),transmit=(byte)Lerp(a.light,b.light,f)};
         }
     }
     // Called only with transient, opaque BGRA at the host's actual sample size.
@@ -66,6 +110,7 @@ internal sealed unsafe partial class Scene
             BuildBackground();
             if(refracted==null) refracted=new uint[Width*SkyRows];
         }
+        int different=0;
         fixed(Refraction* map=lens)
         fixed(uint* target=refracted)
         for(int i=0;i<lensCount;i++)
@@ -75,8 +120,17 @@ internal sealed unsafe partial class Scene
             if(stride!=w) offset+=(offset/w)*(stride-w);
             uint* s=raw+offset;
             uint c=Mix(Mix(s[0],s[1],p->fx),Mix(s[stride],s[stride+1],p->fx),p->fy);
-            target[i]=Scale(c|0xff000000,p->transmit)|0xff000000;
+            int step=p->aaX+stride*p->aaY;
+            if(step!=0){
+                uint* near=s+(p->fx>>7)+stride*(p->fy>>7);
+                c=Mix(c,Mix(near[-step],near[step],128),87);
+            }
+            uint q=Scale(c|0xff000000,p->transmit+1u)|0xff000000;
+            if((i&15)==0 && Math.Abs((int)(q>>8&255)-(int)(target[i]>>8&255))>8)different++;
+            target[i]=q;
         }
+        liveBackdrop=true;
+        BackgroundChanged=different>Math.Max(2,lensCount/1800);
     }
     void Lens(uint* dst)
     {
@@ -88,8 +142,9 @@ internal sealed unsafe partial class Scene
             Refraction* p=map+i;
             uint* d=dst+p->output;
             // Preserve emission over the secondary image even in the opaque inner annulus.
-            uint glass=Mix(target[i],*d,(uint)Math.Min(215,((*d>>8)&255)*2));
-            *d=Mix(*d,glass,p->mix);
+            uint shade=Math.Max(p->block,Math.Min(255,((*d>>8)&255)*2));
+            uint glass=Mix(target[i],*d|0xff000000,shade);
+            *d=Mix(*d,glass,p->mix+1u);
         }
     }
 }

@@ -89,6 +89,8 @@ public static unsafe class Bridge
     }
     [UnmanagedCallersOnly(EntryPoint="eh_clear")]
     public static void Clear() => scene.Clear();
+    [UnmanagedCallersOnly(EntryPoint="eh_refining")]
+    public static int Refining() => scene.Draft?1:0;
     [UnmanagedCallersOnly(EntryPoint="eh_patch")]
     public static void Patch(uint* data,int w,int h,int stride) => scene.Backdrop(data,w,h,stride);
     [UnmanagedCallersOnly(EntryPoint="eh_audio")]

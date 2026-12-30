@@ -130,12 +130,14 @@ internal sealed unsafe partial class Scene
         {
             var m=new Material {Tex=src+BoardTop*Width,W=Width,H=Height-BoardTop,Alpha=256};
             Vertex* last=stackalloc Vertex[6];
-            for(int x=76;x<=440;x+=4)
+            int slices=heat>.35?5:2;
+            int dx=heat>.35?4:7;
+            for(int x=76;x<=440;x+=dx)
             {
                 Vertex left=new Vertex(),right=new Vertex();
-                for(int j=0;j<=5;j++)
+                for(int j=0;j<=slices;j++)
                 {
-                    double v=j*(Height-BoardTop-1.001)/5;
+                    double v=j*(Height-BoardTop-1.001)/slices;
                     XY p=Bed(x,BoardTop+v,now,0);
                     Vertex current=new Vertex(p.X,p.Y,x,v);
                     if(x>76 && j>0)

@@ -102,7 +102,27 @@ internal sealed unsafe partial class Scene
     internal int Pitch=DefaultPitch, Roll=DefaultRoll, Palette;
     internal double ViewRadius;
     double si,ci,sr,cr;
-    readonly float[] world=new float[TrackCount*321*2];
+    struct Binding
+    {
+        internal int k;
+        internal float u,v,fall;
+    }
+    readonly Binding[] bindings=new Binding[TrackCount*321];
+    void BindPaths(float[] world)
+    {
+        // The (radius, azimuth) address is independent of the camera. Bind
+        // both optical images once, then only update projected coordinates.
+        for(int i=0;i<bindings.Length;i++){
+            double angle=world[i*2+1],a=angle*(256/Tau);
+            a-=Math.Floor(a/256)*256;
+            double row=Math.Max(0,Math.Min(71.999,(world[i*2]-1.0)*8));
+            int col=(int)a,j=(int)row;
+            double q=(i%321-32)/256.0;
+            bindings[i]=new Binding{k=(j*257+(col&255))*4,u=(float)(a-col),
+                v=(float)(row-j),fall=(float)Ease((1.012-q)/.082)};
+            transfer[i*5+4]=(float)Ease((.03-Math.Sin(angle))/1.025);
+        }
+    }
 
     internal bool Draft;
     internal void Camera(int pitch,int roll,int palette,bool draft=false)
@@ -110,6 +130,15 @@ internal sealed unsafe partial class Scene
         pitch=Math.Min(90,Math.Max(4,pitch));
         roll=((roll%360+540)%360)-180;
         palette=Math.Max(0,Math.Min(3,palette));
+        if(ViewRadius>0 && pitch==Pitch && roll==Roll && palette!=Palette && !Draft)
+        {
+            Palette=palette;
+            Illumination();
+            Film();
+            ResolveSky(true);
+            InvalidateArcs(false);
+            return;
+        }
         if(draft) refine=-1;
         if(ViewRadius>0 && Pitch==pitch && Roll==roll && Palette==palette && draft==Draft) return;
         bool moved=ViewRadius==0 || Pitch!=pitch || Roll!=roll;
@@ -154,25 +183,30 @@ internal sealed unsafe partial class Scene
             }
         }
         for(int i=0;i<24;i++)
-        for(int j=0;j<1024;j++)
         {
-            XY point=Project(3.38+(i*13%24)*.187,j*Tau/1024,0);
-            int k=(i*1024+j)*2;
-            tracks[k]=(short)Math.Round((point.X-Cx)*64);
-            tracks[k+1]=(short)Math.Round((point.Y-Cy)*64);
+            double row=(2.38+(i*13%24)*.187)*8;
+            int a=(int)row;
+            double f=row-a;
+            for(int j=0;j<=256;j++)
+            {
+                int k=(i*257+j)*2,m=(a*257+j)*4;
+                tracks[k]=(short)Math.Round(projection[m]+(projection[m+1028]-projection[m])*f);
+                tracks[k+1]=(short)Math.Round(projection[m+1]+(projection[m+1029]-projection[m+1])*f);
+            }
         }
-        for(int i=0;i<world.Length/2;i++)
+        fixed(short* src=projection)
+        fixed(float* data=transfer)
+        for(int i=0;i<bindings.Length;i++)
         {
-            double r=world[i*2],az=world[i*2+1];
-            double q=(i%321-32)/256.0;
-            int k=i*5;
-            XY a=ProjectDisk(r,az,0),b=ProjectDisk(r,az,2);
-            double fall=Ease((1.012-q)/.082);
-            transfer[k]=(float)((a.X-Cx)*fall);
-            transfer[k+1]=(float)((a.Y-Cy)*fall);
-            transfer[k+2]=(float)(b.X-Cx);
-            transfer[k+3]=(float)(b.Y-Cy);
-            transfer[k+4]=(float)Ease((.03-Math.Sin(az))/1.025);
+            Binding b=bindings[i];
+            short* p=src+b.k;
+            float* output=data+i*5;
+            for(int j=0;j<4;j++,p++)
+            {
+                float left=p[0]+(p[4]-p[0])*b.u;
+                float right=p[1028]+(p[1032]-p[1028])*b.u;
+                output[j]=(left+(right-left)*b.v)*(j<2?b.fall:1)*(1f/64f);
+            }
         }
     }
 }

@@ -273,6 +273,6 @@ internal sealed unsafe partial class Scene
     internal bool Surface(int x,int y)
     {
         return (uint)x<Width && (uint)y<DisplayHeight &&
-            ((y<BoardTop && (idle[y*Width+x]>>24)>=34) || DeckSurface(x,y));
+            ((y<BoardTop && (idle[Draft?(y&~1)*Width+(x&~1):y*Width+x]>>24)>=34) || DeckSurface(x,y));
     }
 }

@@ -15,7 +15,7 @@ internal sealed unsafe partial class Scene
     const double Tau=2*Math.PI;
     Ray[] rays;
     byte[] gas,foreground;
-    readonly short[] tracks=new short[24*1024*2];
+    readonly short[] tracks=new short[24*257*2];
     readonly int[] shiftA=new int[Bands],shiftB=new int[Bands],weight=new int[Bands];
     readonly double[] speed=new double[Bands];
     static int Spin(double r){return r<4?3:r<5.85?2:1;}
@@ -33,9 +33,11 @@ internal sealed unsafe partial class Scene
     void ReadDisk(BinaryReader r)
     {
         gas=r.ReadBytes(Bands*Columns);
+        float[] world=new float[TrackCount*321*2];
         byte[] bytes=r.ReadBytes(world.Length*4);
         if(bytes.Length!=world.Length*4) throw new InvalidDataException("World lines");
         Buffer.BlockCopy(bytes,0,world,0,bytes.Length);
+        BindPaths(world);
         for(int j=0;j<Bands;j++)
         {
             double radius=2.94+6.82*j/(Bands-1);
@@ -74,6 +76,7 @@ internal sealed unsafe partial class Scene
                 dst[p->Pixel]=Mix(p->Dim,p->Bright,(uint)(a+(((b-a)*weight[row])>>8)));
             }
         }
+        if(Draft)Reconstruct(dst);
         // Bright knots on inclined circular orbits. Foreshortening and bending
         // come from depth, so the near lane and the far arc move differently.
         for(int i=0;i<24;i++)
@@ -87,8 +90,8 @@ internal sealed unsafe partial class Scene
             int count=major?62:19;
             for(int j=0;j<count;j++)
             {
-                double angle=head+j;
-                int a=(int)angle,m=i*2048+((a&1023)<<1),n=i*2048+(((a+1)&1023)<<1);
+                double angle=(head+j)*.25;
+                int a=(int)angle,m=i*514+((a&255)<<1),n=m+2;
                 double f=angle-a;
                 double x=Cx+(tracks[m]+(tracks[n]-tracks[m])*f)/64;
                 double y=Cy+(tracks[m+1]+(tracks[n+1]-tracks[m+1])*f)/64;

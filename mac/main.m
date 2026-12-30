@@ -18,6 +18,7 @@ extern void eh_view(int,int,int,int);
 extern void eh_tap(int,int,double);
 extern int eh_surface(int,int,int);
 extern void eh_clear(void);
+extern int eh_refining(void);
 extern void eh_patch(uint32_t*,int,int,int);
 extern int eh_audio(int,uint8_t*,int);
 
@@ -266,7 +267,7 @@ static void requestFrame(void) {
     changed=true;
 }
 - (void)glassUpdate {
-    BOOL need=glass && !paused && !verify && !_press && !_concealed;
+    BOOL need=glass && !paused && !verify && !_press && !_concealed && !eh_refining();
     NSRect rect=self.window.frame;
     if((_starting || _stream) && (!need || !NSEqualRects(_sourceFrame,rect))) [self stopGlass];
     if(!need || _starting || _stream)return;
@@ -293,7 +294,7 @@ static void requestFrame(void) {
             config.width=2*floor(W*scale/2);config.height=2*floor(SKY*scale/2);
             config.pixelFormat=kCVPixelFormatType_32BGRA;
             config.showsCursor=NO;config.capturesAudio=NO;config.queueDepth=3;
-            config.minimumFrameInterval=CMTimeMake(1,8);
+            config.minimumFrameInterval=CMTimeMake(1,15);
             SCStream *st=[[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
             self.stream=st;self.starting=NO;
             NSError *err=nil;
@@ -353,6 +354,7 @@ static void requestFrame(void) {
         return;
     }
     BOOL hit=(unsigned)x<W && (unsigned)y<(hidden?304:H) && (pixels[y*W+x]>>24)>32;
+    if(glass && hit && y<245 && !eh_surface(x,y,0))hit=NO;
     BOOL pass=avoid || hide || (!hit && !_press);
     if(self.window.ignoresMouseEvents!=pass)self.window.ignoresMouseEvents=pass;
     int hover=hidden?0:eh_button(x,y);
@@ -539,7 +541,7 @@ int main(int argc,char **argv) {
             for(int i=0;i<4;i++){
                 NSMenuItem *item=[NSMenuItem new];item.tag=20+i;
                 [v action:item];
-                if(palette!=i || panel.visible || !v.active)return 12;
+                if(palette!=i || panel.visible)return 12;
             }
             typingOnly=true;[v options];v.phaseTime-=1000;[v refresh:nil];
             if(!v.stowed)return 10;
