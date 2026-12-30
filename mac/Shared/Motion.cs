@@ -9,42 +9,6 @@ internal sealed unsafe partial class Scene
     // Each row has the direct and second image of an orbiting surface element.
     // Reprojected when the camera moves.
     readonly float[] transfer=new float[TrackCount*321*5];
-    // The keyboard is only displaced, never heated. The local bow follows the
-    // pressed key and unwinds within half a second. Several waves use max, not sum.
-    readonly float[] bow=new float[516];
-    void KeyboardLens(uint* dst,double now)
-    {
-        int lo=Width,hi=0;
-        Array.Clear(bow,0,bow.Length);
-        for(int i=flights.Count-1;i>=0;i--)
-        {
-            var f=flights[i];
-            double t=(now-f.Start)/540;
-            if(t>=1) break;
-            double wave=9*Ease(t/.26)*Ease((1-t)/.74);
-            double center=f.Key.X+.5*f.Key.W;
-            int x0=Math.Max(86,(int)center-90),x1=Math.Min(430,(int)center+91);
-            lo=Math.Min(lo,x0);hi=Math.Max(hi,x1);
-            for(int x=x0;x<x1;x++)
-            {
-                double a=(x-center)/90;
-                float dy=(float)(wave*(1-a*a)*(1-a*a));
-                if(dy>bow[x]) bow[x]=dy;
-            }
-        }
-        for(int x=lo;x<hi;x++)
-        {
-            int d=(int)(bow[x]*256);
-            if(d<=0) continue;
-            for(int y=KeyboardTop-10;y<Height;y++)
-            {
-                // Fade at the bottom bezel, keeping the outline attached.
-                int shift=d*(Height-y)/139;
-                int off=y*Width+x,src=off+(shift>>8)*Width;
-                if(src+Width<Width*Height) dst[off]=Mix(dst[src],dst[src+Width],(uint)(shift&255));
-            }
-        }
-    }
     struct XY
     {
         public double X,Y;
@@ -155,7 +119,7 @@ internal sealed unsafe partial class Scene
     {
         public uint* Tex;
         public int W,H;
-        public uint Alpha,Cool;
+        public uint Alpha,Cool,Light,Tint;
         public bool Compact;
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -212,6 +176,11 @@ internal sealed unsafe partial class Scene
                 uint color=Mix(Mix(tex[0],tex[1],frac),Mix(tex[w],tex[w+1],frac),(uint)((v-j)*256));
                 if(color==0) continue;
                 if(mat.Cool!=0) color=Illuminate(color,j,h,mat.Cool);
+                if(mat.Light!=0)
+                {
+                    uint impact=j<=3?mat.Light:mat.Light>>2;
+                    color=Mix(color,Scale(mat.Tint,(color>>24)+1),impact);
+                }
                 uint opacity=mat.Alpha;
                 if(opacity!=256) color=Scale(color,opacity);
                 dst[pos]=Over(dst[pos],color);
@@ -314,13 +283,30 @@ internal sealed unsafe partial class Scene
         double power=Ease((1.058-q)/.095);
         double span=.041+.119*Ease(q/.44)+.071*back+.086*Ease((q-.55)/.4);
         double echo=back*Ease((q-.02)/.12);
-        if(t>.04 && t<f.Join+.05)
+        if(t>0 && t<f.Join+.32)
         {
-            for(int i=1;i<=12;i+=flights.Count>36?2:1)
+            double eventTime=t/f.Join,head=Math.Min(1,eventTime);
+            double tail=Math.Max(0,head-.38+Math.Max(0,eventTime-1));
+            double density=flights.Count>44?.24:flights.Count>16?.51:1;
+            uint tint=f.Key.Accent?Pearl:Cool;
+            if(head>tail)
             {
-                XY pt=Lift(ref f,Math.Max(0,Math.Min(f.Join,t-i*.010)));
-                if(pt.Y<KeyboardTop-8)
-                    Glow(dst,pt.X,pt.Y,2.7,(13-i)*.044,0xffb6eeff);
+                XY prev=Lift(ref f,tail*f.Join);
+                for(int i=1;i<=14;i++)
+                {
+                    double u=i/14.0;
+                    XY p=Lift(ref f,Lerp(tail,head,u)*f.Join);
+                    double alpha=Ease(u)*Ease((1.40-eventTime)*2.6)*density;
+                    Filament(dst,prev,p,tint,.61*alpha,.85);
+                    if(i%2==0) Glow(dst,p.X,p.Y,6,.24*alpha,tint);
+                    prev=p;
+                }
+            }
+            double impact=Ease((eventTime-.80)/.24)*Ease((1.38-eventTime)/.34);
+            if(impact>.001)
+            {
+                Glow(dst,f.JoinX,f.JoinY,17,.48*impact*density,tint);
+                Glint(dst,new XY(f.JoinX,f.JoinY),Pearl,7,impact*density);
             }
         }
         // The outer cap is still legible. Inside the disk only its continuous

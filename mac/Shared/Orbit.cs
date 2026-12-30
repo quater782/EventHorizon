@@ -54,6 +54,7 @@ internal sealed unsafe partial class Scene
         angleStep=now>lastTick && !Paused ? -Tau*(now-lastTick)*Rates[Rate]/12000 : 0;
         if(!Paused && now>lastTick)
             PhaseTime=(PhaseTime+(now-lastTick)*Rates[Rate])%12000;
+        if(PhaseTime>11999.999999)PhaseTime=0;
         lastTick=now;
         double phase=(PhaseTime%12000)/12000;
         for(int j=0;j<Bands;j++)

@@ -4,16 +4,18 @@
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
 #include <time.h>
+#include <sys/resource.h>
+#include <math.h>
+#include <stdint.h>
 
 extern int eh_init(int);
 extern int eh_key(int,int,double);
 extern void eh_options(int,int,int,double);
-extern int eh_frame(uint32_t*,double,int,int);
+extern int eh_frame(uint32_t*,double,int,int,double,double);
 extern int eh_button(int,int);
 extern int eh_count(int);
 extern void eh_view(int,int,int,int);
 extern void eh_tap(int,int,double);
-extern void eh_portal(uint32_t*,double,double);
 extern int eh_surface(int,int,int);
 extern void eh_clear(void);
 extern void eh_patch(uint32_t*,int,int,int);
@@ -35,6 +37,10 @@ static BOOL saveFrame(NSString *file) {
     return ok;
 }
 
+static int compareMs(const void *a,const void *b){
+    double x=*(const double*)a,y=*(const double*)b;
+    return (x>y)-(x<y);
+}
 static int bench(void) {
     if(!eh_init(1)) return 2;
     eh_options(2,0,0,0);
@@ -46,7 +52,7 @@ static int bench(void) {
             int code=pattern[(2*i+k)%12];
             eh_key(code,0,t); eh_key(code,1,t);
         }
-        eh_frame(pixels,t,-1,-1);
+        eh_frame(pixels,t,-1,-1,0,0);
         double dt=now()-a;
         if(!i) first=dt;
         total+=dt;
@@ -60,23 +66,52 @@ static int bench(void) {
     printf("starts=%d first=%d complete=%d cold_frame_ms=%.3f mean_ms=%.3f p95_ms=%.3f p99_ms=%.3f\n",
            eh_count(0),eh_count(1),eh_count(2),first,total/301,costs[285],costs[297]);
     if(eh_count(0)!=240 || eh_count(1)!=240 || eh_count(2)!=240) return 4;
+    // A paced run in addition to the accelerated timeline. Measure the
+    // renderer, not the desktop or display server. Keep this out of production.
+    double tick[241],cpu=clock()/(double)CLOCKS_PER_SEC,begin=now();
+    double firstDraw[42];
+    for(int n=0;n<=240;n++){
+        double due=begin+n*(1000./30),ms=due-now();
+        if(ms>0) [NSThread sleepForTimeInterval:ms*.001];
+        double frame=now();
+        BOOL make=n<210 && n%5==0;
+        if(make){
+            int key=pattern[(n/5)%12];
+            eh_key(key,0,frame+11000);eh_key(key,1,frame+11000);
+        }
+        eh_frame(pixels,frame+11000,-1,-1,0,0);
+        tick[n]=now();
+        if(make) firstDraw[n/5]=tick[n]-frame;
+    }
+    double elapsed=tick[240]-begin;
+    double impact=(clock()/(double)CLOCKS_PER_SEC-cpu)/(.001*elapsed);
+    struct rusage usage;
+    getrusage(RUSAGE_SELF,&usage);
+    printf("paced renderer only, 42 synthetic makes: fps=%.3f one_core_pct=%.2f peak_rss_MiB=%.2f\n",
+        240000./(tick[240]-tick[0]),100*impact,usage.ru_maxrss/1048576.);
+    for(int i=0;i<240;i++)tick[i]=tick[i+1]-tick[i];
+    qsort(tick,240,sizeof(double),compareMs);
+    qsort(firstDraw,42,sizeof(double),compareMs);
+    printf("interval_ms p50=%.3f p95=%.3f p99=%.3f; same-frame make_to_draw_ms p50=%.3f p95=%.3f p99=%.3f\n",
+        tick[119],tick[227],tick[237],firstDraw[20],firstDraw[39],firstDraw[41]);
+    eh_clear();
     double worst=0;
     for(int i=0;i<60;i++) {
         double a=now();
         eh_view(4+i,2*i-50,1,i==59?2:1);
-        eh_frame(pixels,11000+i*33,-1,-1);
+        eh_frame(pixels,11000+i*33,-1,-1,0,0);
         worst=fmax(worst,now()-a);
     }
-    for(int i=0;i<22;i++) eh_frame(pixels,13000+i*33,-1,-1);
+    for(int i=0;i<22;i++) eh_frame(pixels,13000+i*33,-1,-1,0,0);
     if(!saveFrame(@"orbit.png") || !eh_surface(258,152,0)) return 6;
     uint32_t *test=malloc(256*144*4);
     for(int k=0;k<256*144;k++) test[k]=(k%16<8)?0xff204076:0xffbb8b33;
     eh_patch(test,256,144,256);free(test);
     eh_tap(263,125,14000);
-    eh_frame(pixels,14300,-1,-1);
+    eh_frame(pixels,14300,-1,-1,0,0);
     if(!saveFrame(@"lens.png")) return 7;
     eh_patch(NULL,0,0,0);
-    eh_portal(pixels,.51,1);
+    eh_frame(pixels,14333,-1,-1,.51,1);
     if(!saveFrame(@"eject.png"))return 7;
     if(eh_audio(0,NULL,0)!=0) return 8;
     for(int i=1;i<=4;i++){
@@ -133,7 +168,7 @@ static void updateListening(void) {
 static NSSound *sound;
 static void playNoise(void) {
     [sound stop];sound=nil;
-    if(!noise || paused || verify)return;
+    if(verify || !noise || paused)return;
     int len=eh_audio(noise,NULL,0);
     if(len<=0){noise=0;return;}
     NSMutableData *data=[NSMutableData dataWithLength:len];
@@ -288,7 +323,8 @@ static void requestFrame(void) {
             _stowed=YES;self.window.ignoresMouseEvents=YES;
             if(!verify)[self.window orderOut:nil];
         }
-        if(typingOnly && t-lastMake>=2000 && _active){eh_clear();_active=NO;}
+        // Input during a long hover must not accumulate a queue of stale launches.
+        if(_active || changed){eh_clear();_active=NO;}
         [self timing:avoid && (!typingOnly || t-lastMake<2000)?1./30:.50];
         changed=false;
         return;
@@ -297,7 +333,7 @@ static void requestFrame(void) {
     BOOL pass=avoid || hide || (!hit && !_press);
     if(self.window.ignoresMouseEvents!=pass)self.window.ignoresMouseEvents=pass;
     int hover=hidden?0:eh_button(x,y);
-    if(!hover && x>=86 && x<430 && y>=308 && y<428) hover=3;
+    if(!hover && !hidden && hit && y>240) hover=3;
     if(!transition && !_stowed && before==_closed && !changed && !_active &&
        (paused || rate==0) && hover==_lastHover && timer){
         [self timing:avoid?1./30:glass?.10:.08];
@@ -305,8 +341,7 @@ static void requestFrame(void) {
     }
     _lastHover=hover;
     changed=false;
-    _active=eh_frame(pixels,t,x,y);
-    if(_closed>0)eh_portal(pixels,_closed,_white);
+    _active=eh_frame(pixels,t,x,y,_closed,_white);
     self.needsDisplay=YES;
     if(_stowed){
         _stowed=NO;
@@ -478,6 +513,11 @@ int main(int argc,char **argv) {
                     fabs(panel.frame.size.width-W*zoom/100.)>1 || fabs(panel.frame.size.height-(h?304:H)*zoom/100.)>1) return 5;
             }
             if(v.choices.numberOfItems<10) return 9;
+            for(int i=0;i<4;i++){
+                NSMenuItem *item=[NSMenuItem new];item.tag=20+i;
+                [v action:item];
+                if(palette!=i || panel.visible || !v.active)return 12;
+            }
             typingOnly=true;[v options];v.phaseTime-=1000;[v refresh:nil];
             if(!v.stowed)return 10;
             lastMake=now();eh_key(0,0,lastMake);eh_key(0,1,lastMake+1);

@@ -113,6 +113,7 @@ internal sealed unsafe partial class Scene
         if(draft) refine=-1;
         if(ViewRadius>0 && Pitch==pitch && Roll==roll && Palette==palette && draft==Draft) return;
         bool moved=ViewRadius==0 || Pitch!=pitch || Roll!=roll;
+        bool recolor=ViewRadius==0 || palette!=Palette;
         Draft=draft;
         Pitch=pitch;Roll=roll;Palette=palette;
         si=Math.Sin(Pitch*Math.PI/180);ci=Math.Cos(Pitch*Math.PI/180);
@@ -120,6 +121,7 @@ internal sealed unsafe partial class Scene
         double height=Math.Sqrt(sr*sr+cr*cr*si*si);
         // Account for the displaced rear image at high inclination.
         ViewRadius=Radius*Math.Min(1,129/(235*height+28*(1-height)));
+        if(recolor) Illumination();
         if(moved) Geometry();
         ShadeSky();
         if(moved)

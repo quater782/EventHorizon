@@ -8,7 +8,7 @@ lib="$app/Contents/Frameworks"
 mkdir -p "$bin" "$lib" "$app/Contents/Resources"
 cp mac/Info.plist "$app/Contents/"
 plutil -lint "$app/Contents/Info.plist"
-sips -s format icns horizon.ico --out "$app/Contents/Resources/Horizon.icns" || true
+cp mac/Horizon.icns "$app/Contents/Resources/Horizon.icns"
 dotnet publish mac/Engine.csproj -c Release -r osx-arm64 -o out/engine
 cp out/engine/Engine.dylib "$lib/"
 install_name_tool -id @executable_path/../Frameworks/Engine.dylib "$lib/Engine.dylib"

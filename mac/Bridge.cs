@@ -23,7 +23,7 @@ public static unsafe class Bridge
         30,31,32,33,35,34,44,45,46,47,41,48,16,17,18,19,
         21,20,2,3,4,5,7,6,13,10,8,12,9,11,27,24,
         22,26,23,25,28,38,36,40,37,39,43,51,53,49,50,52,
-        15,57,41,14,284,1,348,347,42,58,56,29,54,312,285,349,
+        15,57,41,14,284,1,312,56,42,58,347,29,54,285,29,349,
         87,83,0,55,0,78,0,69,0,0,0,309,284,0,74,88,
         0,13,82,79,80,81,75,76,77,71,0,72,73,43,13,83,
         63,64,65,61,66,67,0,87,57,311,0,70,0,68,349,88,
@@ -60,10 +60,10 @@ public static unsafe class Bridge
         scene.Rate=rate;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_frame")]
-    public static int Frame(uint* data,double now,int x,int y)
+    public static int Frame(uint* data,double now,int x,int y,double closing,double white)
     {
         scene.Hover=scene.Hit(x,y);
-        scene.Draw(data,now);
+        scene.Draw(data,now,closing,white);
         return scene.Animating?1:0;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_button")]
@@ -79,8 +79,6 @@ public static unsafe class Bridge
     }
     [UnmanagedCallersOnly(EntryPoint="eh_tap")]
     public static void Tap(int x,int y,double now) => scene.Tap(x,y,now);
-    [UnmanagedCallersOnly(EntryPoint="eh_portal")]
-    public static void Portal(uint* data,double p,double white) => scene.Portal(data,p,white);
     [UnmanagedCallersOnly(EntryPoint="eh_surface")]
     public static int Surface(int x,int y,int margin)
     {

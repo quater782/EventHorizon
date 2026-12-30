@@ -109,7 +109,7 @@ internal sealed unsafe partial class Scene
     }
     XY Deck(double x,double y,double now,double t)
     {
-        XY p=Warp(x,y,now,t);
+        XY p=Bed(x,y,now,t);
         double u=(x-Cx)/174,v=(y-366)/65;
         double f=Ease((t-.06+.09*v)/.86);
         p.X+=(u*(27-9*v)+.18*(pull.X-Cx))*f;
@@ -131,8 +131,8 @@ internal sealed unsafe partial class Scene
             for(int x=80;x<=436;x+=4)
             {
                 double u=(x-Cx)/178.0;
-                XY p=exit?Deck(x,BoardTop,now,t):new XY(x,BoardTop);
-                XY q=exit?Deck(x,Height-1,now,t):new XY(x,Height-1);
+                XY p=exit?Deck(x,BoardTop,now,t):DeckPoint(x,BoardTop,0);
+                XY q=exit?Deck(x,Height-1,now,t):DeckPoint(x,Height-1,0);
                 XY tip=exit?new XY(pull.X+u*37,pull.Y-12*u):new XY(Cx+u*132,366-16*(1-u*u));
                 p=Tween(p,tip,k);q=Tween(q,tip,k);
                 Vertex c=new Vertex(p.X,p.Y,x,0),d=new Vertex(q.X,q.Y,x,Height-BoardTop-1.001);
@@ -206,7 +206,7 @@ internal sealed unsafe partial class Scene
             Glow(dst,loc.X,loc.Y,2.4,hot,0xffefffff);
         }
         double w=Lerp(k.W,Math.Min(36,k.W),Ease(s*1.6))*scale;
-        Tile(dst,k,loc,w,k.H*scale,tilt,pitch,opacity,.60*f);
+        Tile(dst,k,loc,w,k.H*scale*Lerp(deckPitch,1,f),tilt+deckBank*(1-f),pitch,opacity,.60*f);
     }
     // Each point on the flight ribbon fans into a specific physical socket.
     void Reassemble(uint* dst,Cap k,int index,double t)
@@ -216,11 +216,11 @@ internal sealed unsafe partial class Scene
         double when=3.80+.54*(1-u)*.5+.20*v;
         if(t<when) return;
         double s=(t-when)/.64;
-        if(s>=1.36){Stamp(dst,k,0,256);return;}
+        if(s>=1.36){DrawSwitch(dst,index,capture+t*1000);return;}
         double a=Clamp01(s);
         double r=Ease(a);
         double seed=(index*.61803398875)%1;
-        XY start=Infinity(seed),end=new XY(x,y);
+        XY start=Infinity(seed),end=DeckPoint(x,y,0);
         XY p=Bow(start,end,r,18*Math.Sin(index*7.4),-50-36*seed);
         double bounce=s<1?0:Math.Sin((s-1)*Math.PI/.36)*6*(1-(s-1)/.36);
         p.Y-=bounce;
@@ -231,15 +231,16 @@ internal sealed unsafe partial class Scene
         {
             XY before=Bow(start,end,Ease(Math.Max(0,a-.084)),18*Math.Sin(index*7.4),-50-36*seed);
             Filament(dst,before,p,0xff71baff,alpha*(1-a)*.85,1.1);
-            Glow(dst,x,y,9,alpha*.30,0xff59d8ff);
+            Glow(dst,end.X,end.Y,9,alpha*.30,0xff59d8ff);
         }
-        Tile(dst,k,p,k.W*scale,k.H*scale,twist,(1-r)*1.25,alpha,1-r);
+        Tile(dst,k,p,k.W*scale,k.H*scale*Lerp(1,deckPitch,r),twist+deckBank*r,(1-r)*1.25,alpha,1-r);
     }
     void EscapeBoard(uint* dst,double now)
     {
         double t=(now-capture)*.001;
         UpdateSpeed(now,false);
-        EraseBoard(dst);
+        Relax(now);
+        Springs(now);
         Hull(dst,now,t);
         if(t<3)
         {
@@ -268,7 +269,7 @@ internal sealed unsafe partial class Scene
         double land=Ease((t-4.84)/.52);
         XY p0=new XY(108+17*rise+25*Math.Sin(rise*Math.PI),336-68*rise+5*Math.Sin((t-4.51)*12)*rise);
         Cap esc=Map[1];
-        XY slot=new XY(esc.X+esc.W*.5,esc.Y+esc.H*.5);
+        XY slot=DeckPoint(esc.X+esc.W*.5,esc.Y+esc.H*.5,0);
         XY pos=Bow(p0,slot,land,-36,-31);
         double hop=Clamp01((t-5.36)/.32);
         pos.Y-=9*Math.Sin(hop*Math.PI)*(1-hop);
@@ -302,7 +303,7 @@ internal sealed unsafe partial class Scene
     {
         if(t>5.68)
         {
-            Stamp(dst,Map[1],0,256);
+            DrawSwitch(dst,0,capture+t*1000);
             return;
         }
         XY p=Pilot(t);

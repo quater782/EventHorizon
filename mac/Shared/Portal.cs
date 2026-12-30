@@ -11,20 +11,22 @@ internal sealed unsafe partial class Scene
         double burst=white*Ease(closed/.40);
         double tide=Ease(closed/.36);
         double spin=Ease((closed-.03)/.72);
+        bool detached=!Hidden && !escaping && separateDeck!=null;
+        fixed(uint* deck=separateDeck)
         fixed(uint* src=portal)
         {
             Native.Copy(src,dst,Width*Height*4);
             // Filter compressed legends before projecting the mesh. Read only live pixels.
-            if(!Hidden && tide>0)
+            if(detached && tide>0)
             {
                 uint f=(uint)(tide*202);
-                for(int y=BoardTop+1;y<Height-1;y++)
+                for(int y=DeckLimit;y<Height-1;y++)
                 for(int x=1;x<Width-1;x++)
                 {
                     int k=y*Width+x;
-                    uint a=Mix(dst[k-1],dst[k+1],128),b=Mix(dst[k-Width],dst[k+Width],128);
-                    uint color=Mix(dst[k],Mix(a,b,128),f);
-                    if(color==0){src[k]=0;continue;}
+                    if(deck[k]==0)continue;
+                    uint a=Mix(deck[k-1],deck[k+1],128),b=Mix(deck[k-Width],deck[k+Width],128);
+                    uint color=Mix(deck[k],Mix(a,b,128),f);
                     double dx=x-Cx,dy=y-Cy;
                     double q=Fall(closed,dx,Math.Sqrt(dx*dx+dy*dy));
                     // Preserve the key faces, then wash out fine type and redshift at the throat.
@@ -35,7 +37,7 @@ internal sealed unsafe partial class Scene
                         color=Mix(color,Scale(light,color>>24),(uint)(245*Ease((q-.30)/.49)));
                         color=Scale(color,(uint)(256*Ease((.94-q)/.23)));
                     }
-                    src[k]=color;
+                    deck[k]=color;
                 }
             }
             for(int i=0;i<Width*Height;i++) dst[i]=0;
@@ -43,10 +45,11 @@ internal sealed unsafe partial class Scene
             // Warp the live surface. The centre of the keyboard falls before the corners.
             const int cols=96;
             Vertex* prev=stackalloc Vertex[cols+1];
-            for(int layer=0;layer<(Hidden?1:2);layer++)
+            for(int layer=0;layer<(detached?2:1);layer++)
             {
                 int rows=layer==0?50:28;
-                double top=layer==0?0:BoardTop,end=layer==0?BoardTop:Height-1.001;
+                m.Tex=layer==0?src:deck;
+                double top=layer==0?0:DeckLimit,end=Height-1.001;
                 if(layer==0 && disk>=1 || layer==1 && closed>=.93) continue;
                 for(int j=0;j<=rows;j++)
                 {

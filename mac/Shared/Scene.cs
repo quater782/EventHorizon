@@ -11,7 +11,7 @@ internal sealed unsafe partial class Scene
     internal sealed class Cap
     {
         public int X,Y,W,H;
-        public uint[] Pixels,Refracted;
+        public uint[] Pixels,Refracted,Albedo;
         public bool Accent;
         public double ResetUntil;
     }
@@ -53,8 +53,7 @@ internal sealed unsafe partial class Scene
             Cx=reader.ReadInt32(); Cy=reader.ReadInt32(); Radius=reader.ReadInt32();
             int count=reader.ReadInt32();
             hollow=ReadPixels(reader,Width*Height);
-            idle=(uint[])hollow.Clone();
-            fixed(uint* target=idle)
+            idle=new uint[Width*Height];
             for(int i=0;i<count;i++)
             {
                 int code=reader.ReadInt32();
@@ -66,8 +65,9 @@ internal sealed unsafe partial class Scene
                     k.Refracted[j]=Illuminate(k.Pixels[j],j/k.W,k.H,164);
                 uint face=k.Pixels[(k.H/3)*k.W+k.W/3];
                 k.Accent=(face>>16&255)>(face&255)+30;
+                if(k.Accent) k.Albedo=(uint[])k.Pixels.Clone();
                 Map[code]=k; keys.Add(k);
-                Stamp(target,k,0,256);
+
             }
             int extra=reader.ReadInt32();
             for(int i=0;i<extra;i++)
@@ -78,7 +78,19 @@ internal sealed unsafe partial class Scene
             hero=new Cap {W=reader.ReadInt32(),H=reader.ReadInt32()};
             hero.Pixels=ReadPixels(reader,hero.W*hero.H);
             ReadDisk(reader);
+#if APPLE_HOST
+            int variants=reader.ReadInt32();
+            for(int i=0;i<variants;i++)
+            {
+                var k=Map[reader.ReadInt32()];
+                k.Pixels=ReadPixels(reader,k.W*k.H);
+                if(k.Accent) k.Albedo=(uint[])k.Pixels.Clone();
+                for(int j=0;j<k.Pixels.Length;j++)
+                    k.Refracted[j]=Illuminate(k.Pixels[j],j/k.W,k.H,164);
+            }
+#endif
             Camera(DefaultPitch,DefaultRoll,0);
+            DeckClock();
         }
     }
     // Codes are taken from RAWKEYBOARD, never from WM_CHAR or the IME.
@@ -147,18 +159,6 @@ internal sealed unsafe partial class Scene
     {
         return t<=0?0:t>=1?1:t*t*(3-2*t);
     }
-    void Stamp(uint* dst,Cap k,int dy,uint opacity)
-    {
-        for(int y=0;y<k.H;y++)
-        {
-            uint* p=dst+(k.Y+y+dy)*Width+k.X;
-            for(int x=0;x<k.W;x++)
-            {
-                uint fg=k.Pixels[y*k.W+x];
-                if(fg!=0) p[x]=Over(p[x],Scale(fg,opacity));
-            }
-        }
-    }
     internal int KeyboardTop {get {return Height-129;}}
     internal int Control(int x,int y)
     {
@@ -170,7 +170,7 @@ internal sealed unsafe partial class Scene
         if(Hidden) return 0;
         int c=Control(x,y);
         if(c>0) return c;
-        return x>=86 && x<430 && y>=KeyboardTop-1 && y<KeyboardTop+119 ? 3:0;
+        return DeckSurface(x,y)?3:0;
     }
     void Buttons(uint* dst)
     {
@@ -218,43 +218,32 @@ internal sealed unsafe partial class Scene
         }
         previousPaint=now;
     }
-    public void Draw(uint* dst,double now)
+    public void Draw(uint* dst,double now,double closing=0,double white=0)
     {
         Polish();
         KeepProgress(now);
         fixed(uint* p=idle) Native.Copy(dst,p,Width*Height*4);
-        if(Hidden) EraseBoard(dst);
+
         Disk(dst,now);
+        DeckClock();
         Lens(dst);
         if(shining) ContactLight(dst,now);
         if(!Hidden)
         {
             if(escaping && now-capture>=EscapeDuration) escaping=false;
             if(escaping) EscapeBoard(dst,now);
-            else if(Active) DrawBoard(dst,now);
-            Buttons(dst);
+            else if(closing>0)
+            {
+                if(separateDeck==null) separateDeck=new uint[Width*Height];
+                Array.Clear(separateDeck,0,separateDeck.Length);
+                fixed(uint* plane=separateDeck) DrawBoard(plane,now);
+            }
+            else DrawBoard(dst,now);
+            if(closing==0) Buttons(dst);
         }
         if(flights.Count>0) DrawFlights(dst,now);
         if(escaping && !Hidden) EscPilot(dst,(now-capture)*.001);
-    }
-    void DrawBoard(uint* dst,double now)
-    {
-        fixed(uint* empty=hollow)
-        foreach(Cap k in keys)
-        {
-            double age=now-k.ResetUntil+Reset;
-            if(k.ResetUntil==0) continue;
-            if(age>=Reset) { k.ResetUntil=0; continue; }
-            for(int i=0;i<k.H;i++)
-            {
-                int start=(k.Y+i)*Width+k.X;
-                Native.Copy(dst+start,empty+start,k.W*4);
-            }
-            double pop=Ease((age-45)/(Reset-45));
-            if(pop>0) Stamp(dst,k,0,(uint)(256*pop));
-        }
-        KeyboardLens(dst,now);
-        BendBoard(dst,now);
+        if(closing>0) Portal(dst,closing,white);
     }
     void DrawFlights(uint* dst,double now)
     {
@@ -287,6 +276,6 @@ internal sealed unsafe partial class Scene
     internal bool Surface(int x,int y)
     {
         return (uint)x<Width && (uint)y<DisplayHeight &&
-            (!Hidden || y<BoardTop) && (idle[y*Width+x]>>24)>=34;
+            ((y<BoardTop && (idle[y*Width+x]>>24)>=34) || DeckSurface(x,y));
     }
 }

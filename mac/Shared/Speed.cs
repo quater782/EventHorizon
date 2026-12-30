@@ -5,7 +5,6 @@ using System;
 internal sealed unsafe partial class Scene
 {
     const int BoardTop=299;
-    readonly uint[] board=new uint[516*139];
     readonly bool[] down=new bool[768];
     readonly int[] taps=new int[30];
     long tick=-1;
@@ -73,14 +72,9 @@ internal sealed unsafe partial class Scene
         if(Hidden || (escaping && t>.17 && t<5.16))
             return new XY(82+random.NextDouble()*352,260+random.NextDouble()*26);
         double x=key.X+.5*key.W,y=key.Y+.5*key.H;
-        XY p=Warp(x,y,now,t);
-        p.Y-=10;
+        XY p=Bed(x,y,now,t);
+        p.Y-=11;
         return p;
-    }
-    void EraseBoard(uint* dst)
-    {
-        ulong* p=(ulong*)(dst+BoardTop*Width);
-        for(int i=0;i<board.Length/2;i++) p[i]=0;
     }
     // An impulse affects the switches around its physical socket. The field
     // follows a second key without discarding the first key's return motion.
@@ -135,35 +129,5 @@ internal sealed unsafe partial class Scene
         double d=v-row[slot];
         return new XY(x-12*(x-Cx)/174*flex*(1-.31*v),
                       y-flex*(52-5*v-6*d*d));
-    }
-    void BendBoard(uint* dst,double now)
-    {
-        UpdateSpeed(now,false);
-        Relax(now);
-        if(heat<.008) return;
-        fixed(uint* src=board)
-        {
-            Native.Copy(src,dst+BoardTop*Width,board.Length*4);
-            EraseBoard(dst);
-            var m=new Material {Tex=src,W=Width,H=Height-BoardTop,Alpha=256};
-            // Four vertical spans put the peak near the struck row.
-            Vertex* last=stackalloc Vertex[5];
-            for(int x=80;x<=436;x+=4)
-            {
-                Vertex left=new Vertex(),right=new Vertex();
-                for(int j=0;j<=4;j++)
-                {
-                    double v=j*(Height-BoardTop-1.001)*.25;
-                    XY p=Warp(x,BoardTop+v,now,0);
-                    Vertex current=new Vertex(p.X,p.Y,x,v);
-                    if(x>80 && j>0)
-                    {
-                        Triangle(dst,ref m,left,last[j],right);
-                        Triangle(dst,ref m,last[j],current,right);
-                    }
-                    left=last[j];right=current;last[j]=current;
-                }
-            }
-        }
     }
 }

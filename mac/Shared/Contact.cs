@@ -16,17 +16,10 @@ internal sealed unsafe partial class Scene
     internal void Tap(int x,int y,double now)
     {
         if(Paused) return;
-        if(!Hidden && y>=BoardTop)
-        {
-            foreach(Cap k in keys)
-                if(x>=k.X && y>=k.Y && x<k.X+k.W && y<k.Y+k.H)
-                {
-                    LaunchCap(k,now);
-                    return;
-                }
-            return;
-        }
+        Cap key=PickKey(x,y);
+        if(key!=null){LaunchCap(key,now);return;}
         if(y>=BoardTop || x<0 || y<0 || x>=Width) return;
+        Resonance(x,now);
         double dx=x-Cx,dy=y-Cy;
         double az=Math.Atan2((dy*cr-dx*sr)/si,dx*cr+dy*sr);
         chain=now-cadence<610?chain+1:1;
@@ -38,7 +31,7 @@ internal sealed unsafe partial class Scene
     }
     void ResetContact()
     {
-        shining=false;chain=0;cadence=double.NegativeInfinity;
+        impulseTime=double.NegativeInfinity;shining=false;chain=0;cadence=double.NegativeInfinity;
         Array.Clear(sparks,0,sparks.Length);
     }
     void ContactLight(uint* dst,double now)
