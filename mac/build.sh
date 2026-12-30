@@ -13,7 +13,7 @@ dotnet publish mac/Engine.csproj -c Release -r osx-arm64 -o out/engine
 cp out/engine/Engine.dylib "$lib/"
 install_name_tool -id @executable_path/../Frameworks/Engine.dylib "$lib/Engine.dylib"
 codesign --force -s - "$lib/Engine.dylib"
-xcrun clang -arch arm64 -mmacosx-version-min=14.0 -O2 -fobjc-arc mac/main.m "$lib/Engine.dylib" -framework Cocoa -framework CoreGraphics -o "$bin/EventHorizon"
+xcrun clang -arch arm64 -mmacosx-version-min=14.0 -O2 -fobjc-arc mac/main.m "$lib/Engine.dylib" -framework Cocoa -framework CoreGraphics -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -o "$bin/EventHorizon"
 codesign --force --sign - "$app"
 cd out
 mkdir -p package

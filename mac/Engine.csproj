@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);APPLE_HOST</DefineConstants>
     <PublishAot>true</PublishAot>
     <NativeLib>Shared</NativeLib>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -8,9 +9,6 @@
     <OptimizationPreference>Speed</OptimizationPreference>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../Scene.cs;../Orbit.cs;../Motion.cs;../Speed.cs;../Escape.cs;../Arc.cs" />
-    <EmbeddedResource Include="../scene.bin" LogicalName="scene" />
-    <EmbeddedResource Include="../lens.bin" LogicalName="lens" />
-    <EmbeddedResource Include="../escape.bin" LogicalName="escape" />
+    <EmbeddedResource Include="Shared/scene.bin" LogicalName="scene" />
   </ItemGroup>
 </Project>

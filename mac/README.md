@@ -1,14 +1,19 @@
-# Event Horizon · Apple Silicon
+# Event Horizon · 黑洞键盘桌宠 4.0
 
-适用于 M 系列芯片、macOS 14 或更高版本。
+适用于 Apple Silicon 和 macOS 14 或更高版本。解压后把 Event Horizon.app 拖入「应用程序」并打开。使用本地临时签名，未经 Apple 公证，首次运行可能被系统阻止。请先核实来源。
 
-1. 解压 ZIP，把 Event Horizon.app 拖到「应用程序」，再双击打开。
-2. 在「系统设置 → 隐私与安全性 → 输入监控」允许 Event Horizon。不开权限仍可看黑洞。授权后若按键尚未响应，通过菜单栏 ◉ 退出再打开。
-3. 拖动黑洞移动，右键或点菜单栏 ◉ 调整大小、转速、显示键盘，暂停或退出。
+## 先试试
 
-程序只使用按键位置驱动动画，不保存文字和按键历史，不联网，不自动开机启动。
-这是本地临时签名的版本，未经 Apple 公证，系统可能阻止首次启动。请先核实来源。
+- 单击黑洞，或直接点一颗键帽。拖动可移动桌宠，按住 Shift 拖动可转动盘面。上下改变观察仰角，左右改变画面倾角。
+- 右键黑洞或点菜单栏 ◉ 打开设置。14 英寸屏幕建议从 33% 开始，最小 20%。还可切换光谱、转速、四种观察角度和环境声。
+- 开启「仅打字时显示」后，停打 2 秒开始收缩，再打字会从白色光点展开。「鼠标移入时隐藏」优先，开启后请通过菜单栏调整。声音默认关闭。
+- 不使用时可从菜单栏暂停或退出。不会设置开机启动。
 
-## Build
+## 两项独立的系统权限
 
-Run `bash mac/build.sh` on an Apple Silicon Mac with Xcode command line tools and .NET 10 SDK. The resulting application includes the native renderer. No .NET installation is needed on the destination Mac.
+- 键帽动画使用「系统设置 → 隐私与安全性 → 输入监控」。仅根据物理键位触发动画，不保存输入的文字或按键历史。不开权限也可以观看黑洞、转动或点击。如果授权后未立即生效，请退出并重新打开。
+- 「桌面折射」默认关闭。仅在主动开启后，才向系统申请屏幕录制权限。通过 ScreenCaptureKit 排除桌宠本身，只将黑洞周围的一小块画面用于实时折射。不会录制音频，不保存画面，不上传。使用敏感内容或共享屏幕时可关闭。系统要求重启应用时，请重启后再开启此项。
+
+## 构建
+
+在 Apple Silicon Mac 上安装 Xcode 命令行工具及 .NET 10 SDK，运行 `bash mac/build.sh`。应用内含 NativeAOT 渲染器，使用端无需安装 .NET。测试使用进程内合成按键与背景，不申请屏幕录制或输入监控权限。

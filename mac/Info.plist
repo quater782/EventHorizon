@@ -5,11 +5,12 @@
 <key>CFBundleExecutable</key><string>EventHorizon</string>
 <key>CFBundleIdentifier</key><string>io.github.quater782.EventHorizon</string>
 <key>CFBundleIconFile</key><string>Horizon.icns</string>
-<key>CFBundleVersion</key><string>331</string>
-<key>CFBundleShortVersionString</key><string>3.3.1</string>
+<key>CFBundleVersion</key><string>400</string>
+<key>CFBundleShortVersionString</key><string>4.0.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSInputMonitoringUsageDescription</key><string>只用实体按键位置驱动键帽动画，不读取输入的文字、不保存按键历史。</string>
+<key>NSScreenCaptureUsageDescription</key><string>仅在开启桌面折射后，用黑洞周围的小块实时画面计算引力透镜。不保存、不上传。</string>
 </dict></plist>

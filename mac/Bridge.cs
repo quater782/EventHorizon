@@ -43,11 +43,12 @@ public static unsafe class Bridge
         } catch(Exception ex) { Console.Error.WriteLine(ex); return 0; }
     }
     [UnmanagedCallersOnly(EntryPoint="eh_key")]
-    public static void Key(int code,int up,double now)
+    public static int Key(int code,int up,double now)
     {
-        if((uint)code>=keys.Length || keys[code]==0) return;
+        if((uint)code>=keys.Length || keys[code]==0 || scene.Paused) return 0;
         int k=keys[code];
         scene.Make(k&127,(k==581?4:k>=256?2:0)|(up&1),0,now);
+        return up==0?1:0;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_options")]
     public static void Options(int rate,int hide,int pause,double now)
@@ -63,10 +64,45 @@ public static unsafe class Bridge
     {
         scene.Hover=scene.Hit(x,y);
         scene.Draw(data,now);
-        return scene.Active?1:0;
+        return scene.Animating?1:0;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_button")]
     public static int Button(int x,int y) => scene.Control(x,y);
     [UnmanagedCallersOnly(EntryPoint="eh_count")]
     public static int Count(int n) => n==0?scene.Test.starts:n==1?scene.Test.first:scene.Test.completed;
+
+    [UnmanagedCallersOnly(EntryPoint="eh_view")]
+    public static void View(int pitch,int roll,int palette,int draft)
+    {
+        scene.Camera(pitch,roll,palette,draft!=0);
+        if(draft==2) scene.FinishOrbit();
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_tap")]
+    public static void Tap(int x,int y,double now) => scene.Tap(x,y,now);
+    [UnmanagedCallersOnly(EntryPoint="eh_portal")]
+    public static void Portal(uint* data,double p,double white) => scene.Portal(data,p,white);
+    [UnmanagedCallersOnly(EntryPoint="eh_surface")]
+    public static int Surface(int x,int y,int margin)
+    {
+        for(int j=y-margin;j<=y+margin;j++)
+        for(int i=x-margin;i<=x+margin;i++)
+            if(scene.Surface(i,j)) return 1;
+        return 0;
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_clear")]
+    public static void Clear() => scene.Clear();
+    [UnmanagedCallersOnly(EntryPoint="eh_patch")]
+    public static void Patch(uint* data,int w,int h,int stride) => scene.Backdrop(data,w,h,stride);
+    [UnmanagedCallersOnly(EntryPoint="eh_audio")]
+    public static int Audio(int mode,byte* target,int capacity)
+    {
+        if(mode<1 || mode>4) return 0;
+        int bytes=Ambience.Bytes;
+        if(target!=null && capacity>=bytes)
+        {
+            var wav=Ambience.Wave(mode);
+            fixed(byte* source=wav) Native.Copy(target,source,bytes);
+        }
+        return bytes;
+    }
 }
