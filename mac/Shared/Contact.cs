@@ -12,7 +12,7 @@ internal sealed unsafe partial class Scene
     double cadence=double.NegativeInfinity;
     int chain;
     bool shining;
-    internal bool Animating { get {return Active || shining || Refining;} }
+    internal bool Animating { get {return Active || shining || ViewBusy;} }
     internal void Tap(int x,int y,double now)
     {
         if(Paused) return;
@@ -21,7 +21,7 @@ internal sealed unsafe partial class Scene
         if(y>=BoardTop || x<0 || y<0 || x>=Width) return;
         Resonance(x,now);
         double dx=x-Cx,dy=y-Cy;
-        double az=Math.Atan2((dy*cr-dx*sr)/si,dx*cr+dy*sr);
+        double az=Math.Atan2((dy*cr-dx*sr)/(Math.Abs(si)>.025?si:si<0?-.025:.025),dx*cr+dy*sr)-Bearing*Rad;
         chain=now-cadence<610?chain+1:1;
         cadence=now;
         sparks[sparkIndex]=new Spark{Start=now,Phase=az,Fired=true,Pair=chain%3==0,
@@ -129,7 +129,7 @@ internal sealed unsafe partial class Scene
                     double u=n/78.0;
                     double z=sign*(.54*ViewRadius+u*99)*ci;
                     double w=Math.Sin(14*u+27*t)*(.7+u*4)*u;
-                    double opacity=e*Ease(1-u)*(.56+.36*Math.Cos(23*u-t*44))*ci;
+                    double opacity=e*Ease(1-u)*(.56+.36*Math.Cos(23*u-t*44))*Math.Abs(ci);
                     double x=Cx-z*sr+cr*w,y=Cy+z*cr+sr*w;
                     Glow(dst,x,y,7-u*4,opacity*.14,Cool);
                     Glow(dst,x,y,2.1,opacity,Pearl);

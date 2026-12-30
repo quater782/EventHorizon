@@ -99,59 +99,66 @@ internal static class LightCone
 internal sealed unsafe partial class Scene
 {
     internal const int DefaultPitch=15,DefaultRoll=-12;
-    internal int Pitch=DefaultPitch, Roll=DefaultRoll, Palette;
-    internal double ViewRadius;
-    double si,ci,sr,cr;
-    struct Binding
+    internal double Pitch=DefaultPitch,Roll=DefaultRoll,Bearing,ViewRadius;
+    internal int Palette;
+    double si,ci,sr,cr,sy,cy,field;
+    // Keep the critical curve fixed. Only the outskirts use a progressively
+    // wider field of view when a tilted disk would hit the short canvas edge.
+    const double Shoulder=76;
+    double ScreenRadius(double d)
     {
-        internal int k;
-        internal float u,v,fall;
+        double t=d-Shoulder;
+        return t<=0?d:Shoulder+t/(1+field*t);
     }
-    readonly Binding[] bindings=new Binding[TrackCount*321];
+    double RayRadius(double d)
+    {
+        double t=d-Shoulder;
+        return t<=0?d:Shoulder+t/Math.Max(.001,1-field*t);
+    }
+    struct Body
+    {
+        internal float x,y,z,r;
+    }
+    readonly Body[] bodies=new Body[TrackCount*321];
     void BindPaths(float[] world)
     {
-        // The (radius, azimuth) address is independent of the camera. Bind
-        // both optical images once, then only update projected coordinates.
-        for(int i=0;i<bindings.Length;i++){
-            double angle=world[i*2+1],a=angle*(256/Tau);
-            a-=Math.Floor(a/256)*256;
-            double row=Math.Max(0,Math.Min(71.999,(world[i*2]-1.0)*8));
-            int col=(int)a,j=(int)row;
-            double q=(i%321-32)/256.0;
-            bindings[i]=new Binding{k=(j*257+(col&255))*4,u=(float)(a-col),
-                v=(float)(row-j),fall=(float)Ease((1.012-q)/.082)};
-            transfer[i*5+4]=(float)Ease((.03-Math.Sin(angle))/1.025);
+        for(int i=0;i<bodies.Length;i++){
+            double angle=world[i*3+1],lat=world[i*3+2],s=Math.Cos(lat);
+            bodies[i]=new Body{x=(float)(s*Math.Cos(angle)),y=(float)(s*Math.Sin(angle)),
+                z=(float)Math.Sin(lat),r=world[i*3]};
         }
     }
 
     internal bool Draft;
-    internal void Camera(int pitch,int roll,int palette,bool draft=false)
+    void Orient(double pitch,double roll,int palette,bool draft,double bearing)
     {
-        pitch=Math.Min(90,Math.Max(4,pitch));
-        roll=((roll%360+540)%360)-180;
+        pitch=Wrap(pitch); roll=Wrap(roll); bearing=Wrap(bearing);
         palette=Math.Max(0,Math.Min(3,palette));
-        if(ViewRadius>0 && pitch==Pitch && roll==Roll && palette!=Palette && !Draft)
+        if(ViewRadius>0 && pitch==Pitch && roll==Roll && bearing==Bearing && palette!=Palette && !Draft)
         {
             Palette=palette;
+            blendSky=0;
             Illumination();
             Film();
             ResolveSky(true);
             InvalidateArcs(false);
             return;
         }
+        if(ViewRadius>0 && Pitch==pitch && Roll==roll && Bearing==bearing && Palette==palette && draft==Draft) return;
         if(draft) refine=-1;
-        if(ViewRadius>0 && Pitch==pitch && Roll==roll && Palette==palette && draft==Draft) return;
-        bool moved=ViewRadius==0 || Pitch!=pitch || Roll!=roll;
+        bool moved=ViewRadius==0 || Pitch!=pitch || Roll!=roll || Bearing!=bearing;
         bool recolor=ViewRadius==0 || palette!=Palette;
         Draft=draft;
-        Pitch=pitch;Roll=roll;Palette=palette;
+        Pitch=pitch;Roll=roll;Bearing=bearing;Palette=palette;
+        sy=Math.Sin(Bearing*Rad); cy=Math.Cos(Bearing*Rad);
         si=Math.Sin(Pitch*Math.PI/180);ci=Math.Cos(Pitch*Math.PI/180);
         sr=Math.Sin(Roll*Math.PI/180);cr=Math.Cos(Roll*Math.PI/180);
         double height=Math.Sqrt(sr*sr+cr*cr*si*si);
-        // Account for the displaced rear image at high inclination.
-        ViewRadius=Radius*Math.Min(1,129/(235*height+28*(1-height)));
+        ViewRadius=Radius;
+        double extent=239*height+27*(1-height);
+        field=extent>134 ? 1/(134-Shoulder)-1/(extent-Shoulder) : 0;
         if(recolor) Illumination();
-        if(moved) Geometry();
+        if(moved || !draft && projectionStep!=1) Geometry(draft);
         ShadeSky();
         if(moved)
         {
@@ -164,20 +171,25 @@ internal sealed unsafe partial class Scene
         InvalidateArcs();
     }
 
-    void Geometry()
+    int projectionStep=1;
+    void Geometry(bool fast=false)
     {
+        // Coarser *addresses* while dragging. The same bending table supplies
+        // both grids and no active lane is delayed until after release.
+        int stride=projectionStep=fast?4:1;
         // Project matter in 3D for the primary and counter-image, independent
         // of the material or orbital clock. Angles 0 and 256 share a seam.
         for(int i=0;i<=256;i++)
         {
-            double a=Tau*(i&255)/256,x=Math.Cos(a),y=si*Math.Sin(a);
+            double a=Tau*(i&255)/256+Bearing*Rad,x=Math.Cos(a),y=si*Math.Sin(a);
             double psi=Math.Acos(ci*Math.Sin(a))*256/Math.PI;
-            double scale=ViewRadius/(LightCone.Critical*Math.Sqrt(x*x+y*y));
+            double scale=1/Math.Max(1e-7,Math.Sqrt(x*x+y*y));
             double dx=(cr*x-sr*y)*scale*64,dy=(sr*x+cr*y)*scale*64;
-            for(int j=0;j<=72;j++)
+            for(int j=0;j<=72;j+=stride)
             {
                 int k=(j*257+i)*4;
-                double d=LightCone.Project(psi,j),b=-LightCone.Project(512-psi,j);
+                double d=ScreenRadius(LightCone.Project(psi,j)*ViewRadius/LightCone.Critical);
+                double b=-ScreenRadius(LightCone.Project(512-psi,j)*ViewRadius/LightCone.Critical);
                 projection[k]=(short)Math.Round(dx*d);projection[k+1]=(short)Math.Round(dy*d);
                 projection[k+2]=(short)Math.Round(dx*b);projection[k+3]=(short)Math.Round(dy*b);
             }
@@ -185,28 +197,36 @@ internal sealed unsafe partial class Scene
         for(int i=0;i<24;i++)
         {
             double row=(2.38+(i*13%24)*.187)*8;
-            int a=(int)row;
-            double f=row-a;
+            int a=(int)row/stride*stride;
+            double f=(row-a)/stride;
             for(int j=0;j<=256;j++)
             {
                 int k=(i*257+j)*2,m=(a*257+j)*4;
-                tracks[k]=(short)Math.Round(projection[m]+(projection[m+1028]-projection[m])*f);
-                tracks[k+1]=(short)Math.Round(projection[m+1]+(projection[m+1029]-projection[m+1])*f);
+                tracks[k]=(short)Math.Round(projection[m]+(projection[m+1028*stride]-projection[m])*f);
+                tracks[k+1]=(short)Math.Round(projection[m+1]+(projection[m+1028*stride+1]-projection[m+1])*f);
             }
         }
-        fixed(short* src=projection)
+        // Keys are not constrained to the gas plane. Project both optical
+        // images from the same 3D point even for an upside-down observer.
+        double rs=ViewRadius/LightCone.Critical;
         fixed(float* data=transfer)
-        for(int i=0;i<bindings.Length;i++)
+        for(int lane=0;lane<bodies.Length;lane+=321)
+        for(int i=lane;i<lane+321;i+=stride)
         {
-            Binding b=bindings[i];
-            short* p=src+b.k;
+            Body b=bodies[i];
+            double x=b.x*cy-b.y*sy,y=b.y*cy+b.x*sy;
+            double v=si*y-ci*b.z,depth=ci*y+si*b.z;
+            double norm=Math.Max(1e-7,Math.Sqrt(x*x+v*v));
+            double u=(cr*x-sr*v)/norm,w=(sr*x+cr*v)/norm;
+            double psi=Azimuth(norm,depth)*(256/Math.PI);
+            double row=Math.Max(0,Math.Min(71.999,(b.r-1)*8));
+            int j=(int)row;
+            double d=ScreenRadius(rs*Lerp(LightCone.Project(psi,j),LightCone.Project(psi,j+1),row-j));
+            double e=-ScreenRadius(rs*Lerp(LightCone.Project(512-psi,j),LightCone.Project(512-psi,j+1),row-j));
             float* output=data+i*5;
-            for(int j=0;j<4;j++,p++)
-            {
-                float left=p[0]+(p[4]-p[0])*b.u;
-                float right=p[1028]+(p[1032]-p[1028])*b.u;
-                output[j]=(left+(right-left)*b.v)*(j<2?b.fall:1)*(1f/64f);
-            }
+            output[0]=(float)(u*d);output[1]=(float)(w*d);
+            output[2]=(float)(u*e);output[3]=(float)(w*e);
+            output[4]=(float)depth;
         }
     }
 }

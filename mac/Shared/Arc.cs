@@ -17,7 +17,7 @@ internal sealed unsafe partial class Scene
         internal int[] Row=new int[257];
     }
     readonly PathImage[] paths=new PathImage[TrackCount*2];
-    readonly uint[][] emission=new uint[4][];
+    readonly uint[][] emission=new uint[8][];
 
     int arcPalette=-1,arcBudget;
     // Rebuild a bounded number of coverage tables per presentation. A view
@@ -34,7 +34,7 @@ internal sealed unsafe partial class Scene
         arcPalette=Palette;
         // Precompute the appearance of a cool, tapered caustic. The toe of
         // each profile is wider than its wake. Source age only selects a slice.
-        for(int style=0;style<4;style++)
+        for(int style=0;style<8;style++)
         {
             var palette=emission[style]??(emission[style]=new uint[128*64]);
             bool dense=(style&2)!=0,accent=(style&1)!=0;
@@ -54,6 +54,7 @@ internal sealed unsafe partial class Scene
                 if(dense) alpha*=.86;
                 uint rim=accent?Warm:Cool;
                 uint ice=accent?Mix(Warm,0xffffffff,178):Pearl;
+                if((style&4)!=0){rim=0xffca4a36;ice=0xffffad79;}
                 uint color=Mix(rim,ice,(uint)(256*Ease(1.2-q)));
                 color=Mix(color,0xffffffff,(uint)(220*head*Ease(1-q)));
                 palette[(x<<6)+y]=Scale(color,(uint)Math.Min(256,256*alpha));
@@ -69,11 +70,14 @@ internal sealed unsafe partial class Scene
             Array.Clear(path.Row,0,path.Row.Length);
             bool mirror=(j&1)!=0;
             int lane=(j/2)*321*5;
-            double r=mirror?4.8:8.4;
+            double baseRadius=mirror?4.5:9.2;
             touched.Clear();
             for(int k=0;k<256;k++)
             {
                 XY a=Image(lane,k/256.0,mirror?2:0),b=Image(lane,(k+1)/256.0,mirror?2:0);
+                Body body=BodyAt(lane,k/256.0);
+                double depth=Depth(lane,k/256.0);
+                double r=baseRadius*(.74+.31*Ease((body.r-1)/5)+.25*depth+.23*Math.Abs(body.z));
                 double dx=b.X-a.X,dy=b.Y-a.Y;
                 double inv=1/Math.Max(.000001,dx*dx+dy*dy);
                 int l=Math.Max(0,(int)(Math.Min(a.X,b.X)-r));
@@ -86,7 +90,7 @@ internal sealed unsafe partial class Scene
                     double u=x+.5-a.X,v=y+.5-a.Y;
                     double f=Math.Max(0,Math.Min(1,(u*dx+v*dy)*inv));
                     u-=f*dx;v-=f*dy;
-                    float d=(float)(r*r-u*u-v*v);
+                    float d=(float)(1-(u*u+v*v)/(r*r));
                     int index=y*Width+x;
                     if(d<=distance[index]) continue;
                     if(distance[index]==0) touched.Add(index);
@@ -102,9 +106,14 @@ internal sealed unsafe partial class Scene
             foreach(int p in touched)
             {
                 int row=(int)coordinate[p];
-                byte d=(byte)Math.Min(63,Math.Sqrt(Math.Max(0,r*r-distance[p]))*63/r);
+                byte d=(byte)Math.Min(63,Math.Sqrt(Math.Max(0,1-distance[p]))*63);
+                double q=coordinate[p]/256;
+                Body body=BodyAt(lane,q);
+                double behind=Obscured(body,Depth(lane,q));
+                double block=mirror?Math.Max(foreground[p]*.75,coverage[p]*.43):
+                    Math.Max(foreground[p]*.38,coverage[p]*behind*.89);
                 path.Pixels[cursor[row]++]=new ArcPixel {Offset=p,Distance=d,Time=(ushort)(coordinate[p]*256),
-                    Transmission=(byte)(mirror?255-(foreground[p]>>1):255-(foreground[p]>>3))};
+                    Transmission=(byte)(255-block)};
                 distance[p]=0;
             }
             return path;
@@ -129,6 +138,7 @@ internal sealed unsafe partial class Scene
         {
             int layer=secondary?2:0;
             uint tint=f.Key.Accent?Warm:Cool;
+            tint=Mix(tint,0xffff945b,(uint)(200*Ease((q-.77)/.185)));
             XY prev=Image(f.Lane,q-.53*span,layer);
             int steps=flights.Count>68?9:18;
             double width=secondary?.80:flights.Count>36?.96:1.28;
@@ -139,6 +149,9 @@ internal sealed unsafe partial class Scene
                 if(t>=0 && t<=1)
                 {
                     double strength=.47*power*Math.Sin(Math.PI*u);
+                    int px=(int)next.X,py=(int)next.Y;
+                    if((uint)px<Width && (uint)py<SkyRows)
+                        strength*=1-coverage[py*Width+px]*(secondary?.48:Obscured(BodyAt(f.Lane,t),Depth(f.Lane,t))*.89)/255;
                     if(flights.Count>68) Stroke(dst,prev,next,tint,strength);
                     else Filament(dst,prev,next,tint,strength,width);
                 }
@@ -155,20 +168,24 @@ internal sealed unsafe partial class Scene
         int origin=(int)(start*65536),scale=(int)(128/span);
         uint alpha=(uint)Math.Min(256,256*power);
         int style=(flights.Count>36?2:0)+(f.Key.Accent?1:0);
+        uint red=(uint)(205*Ease((q-.77)/.185));
         fixed(ArcPixel* pixels=path.Pixels)
         fixed(uint* light=emission[style])
+        fixed(uint* tail=emission[style|4])
         for(ArcPixel* p=pixels+from;p<pixels+end;p++)
         {
             int x=((p->Time-origin)*scale)>>16;
             if((uint)x>=128) continue;
-            uint fg=light[(x<<6)+p->Distance];
+            int addr=(x<<6)+p->Distance;
+            uint fg=red==0?light[addr]:Mix(light[addr],tail[addr],red);
             if(fg==0) continue;
             uint opacity=(alpha*(p->Transmission+1u))>>8;
             int index=p->Offset;
             if(f.Drop>0)
             {
                 int y=index/Width;
-                double k=1-Ease(f.Drop);
+                double x0=index-y*Width-Cx,y0=y-Cy;
+                double k=Lerp(1,Math.Min(1,ViewRadius/Math.Max(.1,Math.Sqrt(x0*x0+y0*y0))),Ease(f.Drop));
                 index=(Cy+(int)((y-Cy)*k))*Width+Cx+(int)((index-y*Width-Cx)*k);
             }
             dst[index]=Over(dst[index],Scale(fg,opacity));

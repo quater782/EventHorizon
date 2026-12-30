@@ -14,9 +14,9 @@ internal sealed unsafe partial class Scene
     {
         deckPhase=PhaseTime*(Tau/12000);
         double a=deckPhase*6;
-        deckBank=sr*.094+.022*Math.Sin(a);
-        deckPitch=.77+.165*si+.038*Math.Cos(a);
-        deckSway=6.6*Math.Sin(a)+sr*4;
+        deckBank=sr*ci*.094+.022*Math.Sin(a);
+        deckPitch=.77+.165*Math.Abs(si)+.038*Math.Cos(a);
+        deckSway=6.6*Math.Sin(a)+sr*ci*4;
         deckWave=3.8*Math.Sin(a+1.44);
         // The approaching knot in Disk() and its reflection share a position,
         // including the perspective shift as the disk is turned edge-on.
@@ -28,7 +28,7 @@ internal sealed unsafe partial class Scene
     XY DeckPoint(double x,double y,double lift)
     {
         double u=(x-Cx)/172,v=(y-366)/62;
-        double z=.067*v-.030*u*sr+lift*.0008;
+        double z=.067*v-.030*u*sr*ci+lift*.0008;
         double scale=.985/(1-z);
         return new XY(Cx+deckSway+scale*(x-Cx)-deckBank*(y-366)*.55,
             338+deckWave+deckBank*(x-Cx)-12*u*u+scale*((y-366)*deckPitch-lift));
@@ -61,7 +61,7 @@ internal sealed unsafe partial class Scene
     {
         if(Hidden || y<236 || y>430) return false;
         double u=(x-Cx)/172.0;
-        double v=(y-338-sr*.094*(x-Cx)+12*u*u)/(.77+.165*si);
+        double v=(y-338-sr*ci*.094*(x-Cx)+12*u*u)/(.77+.165*Math.Abs(si));
         return Math.Abs(v)<67 && Math.Abs(u)<1.034+.001*v;
     }
     void Resonance(double x,double now)
@@ -170,7 +170,7 @@ internal sealed unsafe partial class Scene
             double q=(sourceX+lamp-2*Cx)/47;
             double focus=1/(1+x*x);
             double a=rear?.37+.58*focus+.19*heat:.25+.57*focus+.095*heat;
-            double reflection=Ease((.52-(sourceX-Cx)*cr/339));
+            double reflection=Ease((.52-(sourceX-Cx)*cr*ci/339));
             uint gasColor=Mix(Warm,Cool,(uint)(256*reflection));
             double intensity=Math.Min(1.0,f*(a+.13/(1+q*q)));
             uint spec=Mix(gasColor,Pearl,155);
@@ -222,7 +222,7 @@ internal sealed unsafe partial class Scene
         {
             var m=new Material {Tex=src,W=k.W,H=k.H,Alpha=(uint)(pop*256),
                 Light=(uint)Math.Min(132,58*e+Math.Max(0,lift)*3),
-                Tint=Mix(Mix(Warm,Cool,(uint)(256*Ease(.52-(x-Cx)*cr/339))),Pearl,94)};
+                Tint=Mix(Mix(Warm,Cool,(uint)(256*Ease(.52-(x-Cx)*cr*ci/339))),Pearl,94)};
             Triangle(dst,ref m,a,b,c);
             Triangle(dst,ref m,b,d,c);
         }
@@ -254,7 +254,7 @@ internal sealed unsafe partial class Scene
             XY hit=Project(4.6,phi,0);
             double q=u*(.62+.38*u);
             double f=Ease(u*4)*Ease((1-u)*1.8)*(.36+.47*energy);
-            double bend=33*Math.Sin(i*8.92)+sr*28;
+            double bend=33*Math.Sin(i*8.92)+sr*ci*28;
             XY p=Bow(origin,hit,q,bend,6);
             double d=Math.Sqrt((p.X-Cx)*(p.X-Cx)+(p.Y-Cy)*(p.Y-Cy));
             f*=Ease((d-ViewRadius)/18);

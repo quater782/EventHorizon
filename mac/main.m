@@ -14,11 +14,12 @@ extern void eh_options(int,int,int,double);
 extern int eh_frame(uint32_t*,double,int,int,double,double);
 extern int eh_button(int,int);
 extern int eh_count(int);
-extern void eh_view(int,int,int,int);
+extern void eh_view(double,double,double,int,int);
+extern void eh_drag(int,double,double,int,double*,double*,double*);
 extern void eh_tap(int,int,double);
 extern int eh_surface(int,int,int);
 extern void eh_clear(void);
-extern int eh_refining(void);
+extern void eh_size(int);
 extern void eh_patch(uint32_t*,int,int,int);
 extern int eh_audio(int,uint8_t*,int);
 
@@ -28,7 +29,7 @@ static const int sizes[]={100,75,50,40,33,25,20},pitches[]={5,15,40,90},rolls[]=
 static uint32_t pixels[W*H];
 static CGContextRef canvas;
 static double now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1e6; }
-static int wrap(int r) { return ((r%360)+540)%360-180; }
+static double viewAngle(double x,double initial) { return isfinite(x) && fabs(x)<=180?x:initial; }
 static BOOL saveFrame(NSString *file) {
     CGImageRef img=CGBitmapContextCreateImage(canvas);
     NSBitmapImageRep *rep=[[NSBitmapImageRep alloc] initWithCGImage:img];
@@ -120,7 +121,7 @@ static int bench(void) {
     double worst=0;
     for(int i=0;i<60;i++) {
         double a=now();
-        eh_view(4+i,2*i-50,1,i==59?2:1);
+        eh_view(4+i,2*i-50,0,1,i==59?2:1);
         eh_frame(pixels,26000+i*33,-1,-1,0,0);
         worst=fmax(worst,now()-a);
     }
@@ -132,8 +133,28 @@ static int bench(void) {
     eh_tap(263,125,29000);
     eh_frame(pixels,29300,-1,-1,0,0);
     if(!saveFrame(@"lens.png")) return 7;
+    // Exercise the interactive camera and lens together without requesting
+    // screen capture. The same source pixels must never cross the shadow.
+    uint32_t stripe[104*60];
+    double elev,tilt,head;
+    eh_size(40);
+    eh_drag(0,0,0,0,&elev,&tilt,&head);
+    int underside=0;
+    for(int n=0;n<144;n++){
+        for(int j=0;j<104*60;j++)stripe[j]=(j+n)%24<12?0xff207c97:0xffffd786;
+        eh_patch(stripe,104,60,104);
+        eh_drag(1,0,360./144/.49,0,&elev,&tilt,&head);
+        if(elev< -10)underside++;
+        eh_frame(pixels,29333+n*1000./30,-1,-1,0,0);
+        if((pixels[152*W+258]>>24)!=255)return 14;
+    }
+    eh_drag(2,0,0,0,&elev,&tilt,&head);
+    if(!underside || fabs(elev-63)>.001 || fabs(tilt-68)>.001)return 15;
+    eh_view(15,-12,0,1,3);
+    for(int j=0;j<40;j++)eh_frame(pixels,34133+j*1000./30,-1,-1,0,0);
+    printf("full screen-space turn with 144 moving synthetic backgrounds, continuous preset and opaque centre OK\n");
     eh_patch(NULL,0,0,0);
-    eh_frame(pixels,29333,-1,-1,.51,1);
+    eh_frame(pixels,35500,-1,-1,.51,1);
     if(!saveFrame(@"eject.png"))return 7;
     if(eh_audio(0,NULL,0)!=0) return 8;
     for(int i=1;i<=4;i++){
@@ -150,7 +171,8 @@ static int bench(void) {
 static CFMachPortRef tap;
 static CFRunLoopSourceRef events;
 static bool paused,hidden,typingOnly,avoid,glass,verify;
-static int rate=2,zoom=33,pitch=15,roll=-12,palette,noise;
+static int rate=2,zoom=33,palette,noise;
+static double pitch=15,roll=-12,bearing;
 static double lastMake=-INFINITY;
 static bool changed;
 static void requestFrame(void);
@@ -206,9 +228,11 @@ static void playNoise(void) {
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL starting,glassError;
 @property(nonatomic) NSRect sourceFrame;
-@property(nonatomic) int activeButton,lastHover,startPitch,startRoll;
+@property(nonatomic) int activeButton,lastHover;
+@property(nonatomic) CGDirectDisplayID sourceDisplay;
+@property(nonatomic) BOOL updating;
 @property(nonatomic) double permissionCheck,phaseTime,closed,white,lastDraw,interval;
-@property(nonatomic) BOOL active,away,concealed,stowed,press,moved,turn,dirtyAngle;
+@property(nonatomic) BOOL active,away,concealed,stowed,press,moved,turn,shiftTurn;
 @property(nonatomic) NSPoint anchor,origin;
 - (void)refresh:(id)timer;
 @end
@@ -238,7 +262,7 @@ static void requestFrame(void) {
         floor((self.bounds.size.height-p.y)*(hidden?304:H)/self.bounds.size.height));
 }
 - (void)stopGlass {
-    _generation++;_starting=NO;
+    _generation++;_starting=_updating=NO;
     SCStream *old=_stream;_stream=nil;
     if(old) [old stopCaptureWithCompletionHandler:^(NSError *err){}];
     eh_patch(NULL,0,0,0);
@@ -252,8 +276,8 @@ static void requestFrame(void) {
     dispatch_async(dispatch_get_main_queue(),^{if(stream==self.stream)[self glassFailed];});
 }
 - (void)stream:(SCStream*)stream didOutputSampleBuffer:(CMSampleBufferRef)sample ofType:(SCStreamOutputType)type {
-    if(!glass || paused || _stowed || _press || stream!=_stream || type!=SCStreamOutputTypeScreen ||
-       !NSEqualRects(_sourceFrame,self.window.frame) || !CMSampleBufferIsValid(sample))return;
+    if(!glass || paused || _stowed || _concealed || stream!=_stream || type!=SCStreamOutputTypeScreen ||
+       !CMSampleBufferIsValid(sample))return;
     CFArrayRef list=CMSampleBufferGetSampleAttachmentsArray(sample,false);
     if(!list || !CFArrayGetCount(list))return;
     NSDictionary *meta=(__bridge NSDictionary*)CFArrayGetValueAtIndex(list,0);
@@ -267,18 +291,46 @@ static void requestFrame(void) {
     changed=true;
 }
 - (void)glassUpdate {
-    BOOL need=glass && !paused && !verify && !_press && !_concealed && !eh_refining();
+    BOOL need=glass && !paused && !verify && !_concealed;
+    if(!need){if(_starting || _stream)[self stopGlass];return;}
+    if(_starting || _updating)return;
     NSRect rect=self.window.frame;
-    if((_starting || _stream) && (!need || !NSEqualRects(_sourceFrame,rect))) [self stopGlass];
-    if(!need || _starting || _stream)return;
-    if(!CGPreflightScreenCaptureAccess()){[self glassFailed];return;}
     NSScreen *screen=self.window.screen;
-    if(!screen || !NSContainsRect(screen.frame,rect))return;
+    if(!screen)return;
     CGDirectDisplayID display=[screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+    if(_stream && display==_sourceDisplay && NSEqualRects(_sourceFrame,rect))return;
+    if(!_stream && !CGPreflightScreenCaptureAccess()){[self glassFailed];return;}
     CGFloat s=rect.size.width/W;
     CGRect source=CGRectMake(NSMinX(rect)-NSMinX(screen.frame),NSMaxY(screen.frame)-NSMaxY(rect),s*W,s*SKY);
+    source=CGRectIntersection(source,CGRectMake(0,0,NSWidth(screen.frame),NSHeight(screen.frame)));
+    if(CGRectIsEmpty(source)){[self stopGlass];return;}
     CGFloat scale=MIN(1.,s*screen.backingScaleFactor);
-    _sourceFrame=rect;_starting=YES;
+    SCStreamConfiguration *config=[SCStreamConfiguration new];
+    config.sourceRect=source;
+    config.width=2*floor(W*scale/2);config.height=2*floor(SKY*scale/2);
+    config.pixelFormat=kCVPixelFormatType_32BGRA;
+    config.showsCursor=NO;config.capturesAudio=NO;config.queueDepth=3;
+    config.minimumFrameInterval=CMTimeMake(1,30);
+    _sourceFrame=rect;
+    // Keep the excluded stream running during both orbit and translation.
+    // Coalesce a busy drag to the newest rectangle, never enqueue all moves.
+    if(_stream && _sourceDisplay==display){
+        _updating=YES;
+        SCStream *current=_stream;
+        [current updateConfiguration:config completionHandler:^(NSError *error){
+            dispatch_async(dispatch_get_main_queue(),^{
+                if(self.stream!=current)return;
+                self.updating=NO;
+                if(error)[self glassFailed];
+            });
+        }];
+        return;
+    }
+    if(_stream){
+        SCStream *previous=_stream;_stream=nil;
+        [previous stopCaptureWithCompletionHandler:^(NSError *error){}];
+    }
+    _sourceDisplay=display;_starting=YES;
     NSUInteger idn=++_generation;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
         completionHandler:^(SCShareableContent *contents,NSError *error){
@@ -289,20 +341,18 @@ static void requestFrame(void) {
             for(SCRunningApplication *a in contents.applications)if(a.processID==NSProcessInfo.processInfo.processIdentifier)me=a;
             if(!found || !me || error){[self glassFailed];return;}
             SCContentFilter *filter=[[SCContentFilter alloc] initWithDisplay:found excludingApplications:@[me] exceptingWindows:@[]];
-            SCStreamConfiguration *config=[SCStreamConfiguration new];
-            config.sourceRect=source;
-            config.width=2*floor(W*scale/2);config.height=2*floor(SKY*scale/2);
-            config.pixelFormat=kCVPixelFormatType_32BGRA;
-            config.showsCursor=NO;config.capturesAudio=NO;config.queueDepth=3;
-            config.minimumFrameInterval=CMTimeMake(1,15);
             SCStream *st=[[SCStream alloc] initWithFilter:filter configuration:config delegate:self];
-            self.stream=st;self.starting=NO;
+            self.stream=st;
             NSError *err=nil;
             if(![st addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:dispatch_get_main_queue() error:&err]){
                 [self glassFailed];return;
             }
             [st startCaptureWithCompletionHandler:^(NSError *err){
-                if(err)dispatch_async(dispatch_get_main_queue(),^{ if(self.stream==st)[self glassFailed]; });
+                dispatch_async(dispatch_get_main_queue(),^{
+                    if(self.stream!=st)return;
+                    self.starting=NO;
+                    if(err)[self glassFailed];
+                });
             }];
         });
     }];
@@ -322,9 +372,6 @@ static void requestFrame(void) {
     if(!verify && !paused && !tap && t>_permissionCheck) { _permissionCheck=t+3000;updateListening(); }
     NSPoint p=self.local;
     int x=p.x,y=p.y;
-    if(_dirtyAngle){
-        _dirtyAngle=NO;eh_view(pitch,roll,palette,_press?1:2);changed=true;
-    }
     if(avoid) _away=eh_surface(x,y,_away?ceil(300./zoom):0);
     else _away=NO;
     BOOL hide=!_press && (_away || (typingOnly && t-lastMake>=2000));
@@ -361,7 +408,7 @@ static void requestFrame(void) {
     if(!hover && !hidden && hit && y>240) hover=3;
     if(!transition && !_stowed && before==_closed && !changed && !_active &&
        (paused || rate==0) && hover==_lastHover && timer){
-        [self timing:avoid?1./30:glass?.10:.08];
+        [self timing:avoid || (glass && !paused) || _press?1./30:.08];
         return;
     }
     _lastHover=hover;
@@ -378,7 +425,7 @@ static void requestFrame(void) {
     if(verify)return;
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults;
     [d setInteger:zoom forKey:@"zoom"];[d setInteger:rate forKey:@"rate"];
-    [d setInteger:pitch forKey:@"pitch"];[d setInteger:roll forKey:@"roll"];
+    [d setDouble:pitch forKey:@"pitch"];[d setDouble:roll forKey:@"roll"];[d setDouble:bearing forKey:@"bearing"];
     [d setInteger:palette forKey:@"palette"];[d setInteger:noise forKey:@"noise"];
     [d setBool:hidden forKey:@"hideKeyboard"];[d setBool:avoid forKey:@"avoid"];
     [d setBool:typingOnly forKey:@"typing"];[d setBool:glass forKey:@"glass"];
@@ -393,6 +440,7 @@ static void requestFrame(void) {
     top=fmin(fmax(NSMinY(area)+h,top),NSMaxY(area));
     if(r.size.width!=w || r.size.height!=h)
         [self.window setFrame:NSMakeRect(x,top-h,w,h) display:NO];
+    eh_size(zoom);
     eh_options(rate,hidden,paused,now());
     changed=true;[self refresh:nil];[self save];
 }
@@ -408,8 +456,8 @@ static void requestFrame(void) {
     if(tag==7) hidden=!hidden;
     if(tag>=100 && tag<100+ITEMS(sizes))zoom=sizes[tag-100];
     if(tag>=10 && tag<=14)rate=(int)tag-10;
-    if(tag>=20 && tag<=23){palette=(int)tag-20;_dirtyAngle=YES;}
-    if(tag>=30 && tag<=33){pitch=pitches[tag-30];roll=rolls[tag-30];_dirtyAngle=YES;}
+    if(tag>=20 && tag<=23){palette=(int)tag-20;eh_view(pitch,roll,bearing,palette,4);}
+    if(tag>=30 && tag<=33){pitch=pitches[tag-30];roll=rolls[tag-30];bearing=0;eh_view(pitch,roll,bearing,palette,3);}
     if(tag>=40 && tag<=44){noise=(int)tag-40;playNoise();}
     if(tag==50)avoid=!avoid;
     if(tag==51)typingOnly=!typingOnly;
@@ -440,10 +488,10 @@ static void requestFrame(void) {
     NSMenu *camera=sub(@"观察角度");
     for(int i=0;i<4;i++){
         add(look,colors[i],20+i,i==palette);
-        add(camera,names[i],30+i,pitch==pitches[i] && roll==rolls[i]);
+        add(camera,names[i],30+i,pitch==pitches[i] && roll==rolls[i] && bearing==0);
     }
     [camera addItem:NSMenuItem.separatorItem];
-    [camera addItemWithTitle:@"按住 ⇧ 拖动黑洞可自由旋转" action:nil keyEquivalent:@""].enabled=NO;
+    [camera addItemWithTitle:@"拖动中心自由翻转，⇧ 拖动调倾角" action:nil keyEquivalent:@""].enabled=NO;
     NSArray *labels=@[@"静止",@"0.1×",@"0.25×",@"0.5×",@"1×"];
     NSArray *ambient=@[@"关闭",@"细雨",@"海潮",@"深空",@"白噪"];
     NSMenu *speed=sub([@"转速   " stringByAppendingString:labels[rate]]);
@@ -467,8 +515,8 @@ static void requestFrame(void) {
     NSPoint p=self.local;
     _activeButton=eh_button(p.x,p.y);
     _anchor=NSEvent.mouseLocation;_origin=self.window.frame.origin;
-    _startPitch=pitch;_startRoll=roll;
-    _turn=(e.modifierFlags & NSEventModifierFlagShift) && p.y<SKY;
+    _shiftTurn=(e.modifierFlags & NSEventModifierFlagShift)!=0;
+    _turn=p.y<SKY && (_shiftTurn || hypot(p.x-258,p.y-152)<=65);
     _press=YES;_moved=NO;
 }
 - (void)mouseDragged:(NSEvent*)e {
@@ -476,22 +524,24 @@ static void requestFrame(void) {
     NSPoint p=NSEvent.mouseLocation;
     double x=p.x-_anchor.x,y=p.y-_anchor.y;
     if(!_moved && fabs(x)+fabs(y)<3)return;
+    if(_turn && !_moved)eh_drag(0,0,0,0,&pitch,&roll,&bearing);
     _moved=YES;
     if(_turn){
-        pitch=fmax(4,fmin(90,_startPitch+round(y*90/fmax(100,self.bounds.size.height/2))));
-        roll=wrap(_startRoll+round(x*180/fmax(100,self.bounds.size.width/2)));
-        _dirtyAngle=YES;
+        eh_drag(1,x,-y,_shiftTurn,&pitch,&roll,&bearing);
+        _anchor=p;
+        changed=true;[self timing:1./30];
     }else [self.window setFrameOrigin:NSMakePoint(_origin.x+x,_origin.y+y)];
 }
 - (void)mouseUp:(NSEvent*)e {
     if(!_press)return;
+    if(_turn && !_activeButton)[self mouseDragged:e];
     _press=NO;
     NSPoint p=self.local;
     if(_activeButton && eh_button(p.x,p.y)==_activeButton){
         NSMenuItem *i=[NSMenuItem new];i.tag=_activeButton==1?6:9;[self action:i];
     } else if(!_activeButton && !_moved && !paused){
         eh_tap(p.x,p.y,now());changed=true;
-    } else if(_moved && _turn){_dirtyAngle=YES;[self save];}
+    } else if(_moved && _turn){eh_drag(2,0,0,0,&pitch,&roll,&bearing);changed=true;[self save];}
     _activeButton=0;
     [self refresh:nil];
 }
@@ -514,13 +564,14 @@ int main(int argc,char **argv) {
             rate=(int)[d integerForKey:@"rate"];if(rate<0 || rate>4)rate=2;
             for(int i=0;i<ITEMS(sizes);i++)if([d integerForKey:@"zoom"]==sizes[i])zoom=sizes[i];
             hidden=[d boolForKey:@"hideKeyboard"];
-            pitch=(int)[d integerForKey:@"pitch"];if(pitch<4 || pitch>90)pitch=15;
-            roll=wrap((int)[d integerForKey:@"roll"]);
+            pitch=viewAngle([d doubleForKey:@"pitch"],15);
+            roll=viewAngle([d doubleForKey:@"roll"],-12);
+            bearing=viewAngle([d doubleForKey:@"bearing"],0);
             palette=(int)[d integerForKey:@"palette"];if(palette<0 || palette>3)palette=0;
             noise=(int)[d integerForKey:@"noise"];if(noise<0 || noise>4)noise=0;
             avoid=[d boolForKey:@"avoid"];typingOnly=[d boolForKey:@"typing"];
             glass=[d boolForKey:@"glass"];
-            eh_view(pitch,roll,palette,0);
+            eh_view(pitch,roll,bearing,palette,0);
         }
         NSRect r=NSScreen.mainScreen.visibleFrame;
         NSPanel *panel=[[NSPanel alloc] initWithContentRect:NSMakeRect(NSMaxX(r)-W-18,NSMinY(r)+18,W,H)

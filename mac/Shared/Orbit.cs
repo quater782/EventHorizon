@@ -33,7 +33,7 @@ internal sealed unsafe partial class Scene
     void ReadDisk(BinaryReader r)
     {
         gas=r.ReadBytes(Bands*Columns);
-        float[] world=new float[TrackCount*321*2];
+        float[] world=new float[TrackCount*321*3];
         byte[] bytes=r.ReadBytes(world.Length*4);
         if(bytes.Length!=world.Length*4) throw new InvalidDataException("World lines");
         Buffer.BlockCopy(bytes,0,world,0,bytes.Length);
@@ -68,15 +68,25 @@ internal sealed unsafe partial class Scene
         fixed(byte* tex=gas)
         fixed(Ray* table=rays)
         {
-            Ray* end=table+rayCount;
-            for(Ray* p=table;p<end;p++)
+            PaintRays(dst,tex,table,table+baseRays);
+            if(Draft){
+                Reconstruct(dst);
+                PaintRays(dst,tex,table+baseRays,table+rayCount);
+            }
+        }
+        Knots(dst,phase);
+    }
+    void PaintRays(uint* dst,byte* tex,Ray* start,Ray* end)
+    {
+            for(Ray* p=start;p<end;p++)
             {
                 int row=p->UV>>17, offset=row<<9, col=(p->UV&131071);
                 int a=Sample(tex,offset,col+shiftA[row]), b=Sample(tex,offset,col+shiftB[row]);
                 dst[p->Pixel]=Mix(p->Dim,p->Bright,(uint)(a+(((b-a)*weight[row])>>8)));
             }
-        }
-        if(Draft)Reconstruct(dst);
+    }
+    void Knots(uint* dst,double phase)
+    {
         // Bright knots on inclined circular orbits. Foreshortening and bending
         // come from depth, so the near lane and the far arc move differently.
         for(int i=0;i<24;i++)
@@ -95,7 +105,8 @@ internal sealed unsafe partial class Scene
                 double f=angle-a;
                 double x=Cx+(tracks[m]+(tracks[n]-tracks[m])*f)/64;
                 double y=Cy+(tracks[m+1]+(tracks[n+1]-tracks[m+1])*f)/64;
-                double alpha=strength*Ease((y-9)/24);
+                double r2=(x-Cx)*(x-Cx)+(y-Cy)*(y-Cy);
+                double alpha=strength*Ease((y-9)/24)*Ease((r2-Radius*Radius)/670);
                 if(j==0)
                 {
                     if(major)
@@ -108,6 +119,7 @@ internal sealed unsafe partial class Scene
                 else
                 {
                     double len=Math.Sqrt((x-px)*(x-px)+(y-py)*(y-py));
+                    if(len>32)break; // the far-side caustic crosses the line of sight
                     distance+=len;
                     double trail=1-distance/(major?52:15);
                     if(trail<=0) break;

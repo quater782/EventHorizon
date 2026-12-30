@@ -19,9 +19,9 @@ internal sealed unsafe partial class Scene
         double a=angle*(256/Tau);
         a-=Math.Floor(a/256)*256;
         double row=Math.Max(0,Math.Min(71.999,(r-1)*8));
-        int col=(int)a,i=(int)row;
-        int k=(i*257+(col&255))*4+image,l=k+257*4;
-        double u=a-col,v=row-i;
+        int col=(int)a,i=(int)row/projectionStep*projectionStep;
+        int k=(i*257+(col&255))*4+image,l=k+257*4*projectionStep;
+        double u=a-col,v=(row-i)/projectionStep;
         var p=projection;
         double ax=p[k]+(p[k+4]-p[k])*u,ay=p[k+1]+(p[k+5]-p[k+1])*u;
         double bx=p[l]+(p[l+4]-p[l])*u,by=p[l+1]+(p[l+5]-p[l+1])*u;
@@ -46,7 +46,7 @@ internal sealed unsafe partial class Scene
         return new XY(a.X+(b.X-a.X)*s+dx*h,a.Y+(b.Y-a.Y)*s+dy*h);
     }
     // Perspective projection of a rocking cap, including its solid underside.
-    void Tile(uint* dst,Cap k,XY p,double w,double h,double yaw,double pitch,double opacity,double cool)
+    void Tile(uint* dst,Cap k,XY p,double w,double h,double yaw,double pitch,double opacity,double cool,uint behind=0)
     {
         if(opacity<=.004 || w<.8 || h<.8) return;
         double co=Math.Cos(yaw),si=Math.Sin(yaw);
@@ -55,7 +55,7 @@ internal sealed unsafe partial class Scene
         Vertex* verts=stackalloc Vertex[4];
         fixed(uint* pixels=k.Pixels)
         {
-            var m=new Material {Tex=pixels,W=k.W,H=k.H,Alpha=(uint)(256*opacity),
+            var m=new Material {Tex=pixels,W=k.W,H=k.H,Behind=behind,Alpha=(uint)(256*opacity),
                 Cool=(uint)(cool*105)};
             for(int i=0;i<4;i++)
             {

@@ -72,10 +72,20 @@ public static unsafe class Bridge
     public static int Count(int n) => n==0?scene.Test.starts:n==1?scene.Test.first:scene.Test.completed;
 
     [UnmanagedCallersOnly(EntryPoint="eh_view")]
-    public static void View(int pitch,int roll,int palette,int draft)
+    public static void View(double pitch,double roll,double bearing,int palette,int draft)
     {
-        scene.Camera(pitch,roll,palette,draft!=0);
-        if(draft==2) scene.FinishOrbit();
+        if(draft==3){scene.Preset(pitch,roll);return;}
+        if(draft==4){scene.Recolor(palette);return;}
+        scene.Camera(pitch,roll,palette,draft!=0,bearing);
+        if(draft==2)scene.FinishOrbit();
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_drag")]
+    public static void Drag(int mode,double dx,double dy,int shift,double* pitch,double* roll,double* bearing)
+    {
+        if(mode==0)scene.GrabView();
+        else if(mode==1)scene.MoveView(dx,dy,shift!=0);
+        else scene.DropView();
+        *pitch=scene.TargetPitch;*roll=scene.TargetRoll;*bearing=scene.TargetBearing;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_tap")]
     public static void Tap(int x,int y,double now) => scene.Tap(x,y,now);
@@ -89,8 +99,8 @@ public static unsafe class Bridge
     }
     [UnmanagedCallersOnly(EntryPoint="eh_clear")]
     public static void Clear() => scene.Clear();
-    [UnmanagedCallersOnly(EntryPoint="eh_refining")]
-    public static int Refining() => scene.Draft?1:0;
+    [UnmanagedCallersOnly(EntryPoint="eh_size")]
+    public static void Size(int zoom) => scene.ViewSize=zoom;
     [UnmanagedCallersOnly(EntryPoint="eh_patch")]
     public static void Patch(uint* data,int w,int h,int stride) => scene.Backdrop(data,w,h,stride);
     [UnmanagedCallersOnly(EntryPoint="eh_audio")]

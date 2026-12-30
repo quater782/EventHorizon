@@ -19,7 +19,8 @@ internal sealed unsafe partial class Scene
     {
         public Cap Key;
         public double Start;
-        public int Frames,Stages,Lane;
+        public int Frames,Stages,Lane,Next;
+        public double Time;
         public double LastAge,Offset,Drop;
         public double Bend,JoinX,JoinY,GuideX,GuideY,StartX,StartY,Rise,Join;
     }
@@ -87,6 +88,7 @@ internal sealed unsafe partial class Scene
 #endif
             Camera(DefaultPitch,DefaultRoll,0);
             DeckClock();
+            InitShadow();
         }
     }
     // Codes are taken from RAWKEYBOARD, never from WM_CHAR or the IME.
@@ -214,14 +216,43 @@ internal sealed unsafe partial class Scene
         }
         previousPaint=now;
     }
+    // Reserve the actual ray-traced foreground (including any gas in front
+    // of the silhouette) before overlays. No lens, contact, trail, key or
+    // counter-image may expose an occulted pixel when the camera moves.
+    uint[] shadow;
+    int[] limits;
+    void InitShadow()
+    {
+        int r=Radius+1;
+        shadow=new uint[4*r*r];
+        limits=new int[2*r];
+        for(int j=-r;j<r;j++)
+            limits[j+r]=(int)Math.Ceiling(Math.Sqrt(r*r-(j+.5)*(j+.5))-.5);
+    }
+    void Shadow(uint* pixels,bool restore)
+    {
+        int r=Radius+1;
+        fixed(uint* copy=shadow)
+        for(int j=-r;j<r;j++)
+        {
+            int n=limits[j+r]*2;
+            uint* p=pixels+(Cy+j)*Width+Cx-n/2;
+            uint* q=copy+(j+r)*2*r;
+            if(restore)Native.Copy(p,q,n*4);else Native.Copy(q,p,n*4);
+        }
+    }
     public void Draw(uint* dst,double now,double closing=0,double white=0)
     {
-        BeginArcs();
+        UpdateView(now);
         Polish();
+        BeginArcs();
         KeepProgress(now);
         fixed(uint* p=idle) Native.Copy(dst,p,Width*Height*4);
 
         Disk(dst,now);
+        if(Refining)Settle(dst);
+        bool protect=Active || shining;
+        if(protect)Shadow(dst,false);
         DeckClock();
         Lens(dst);
         if(shining) ContactLight(dst,now);
@@ -240,10 +271,16 @@ internal sealed unsafe partial class Scene
         }
         if(flights.Count>0) DrawFlights(dst,now);
         if(escaping && !Hidden) EscPilot(dst,(now-capture)*.001);
+        if(protect)Shadow(dst,true);
         if(closing>0) Portal(dst,closing,white);
     }
     void DrawFlights(uint* dst,double now)
     {
+        // Painter order without reordering the input clocks that drive the deck.
+        // Stable bins keep repeated strikes independent with no per-frame heap work.
+        const int bands=12;
+        int* first=stackalloc int[bands];
+        for(int j=0;j<bands;j++)first[j]=-1;
         int n=0;
         for(int i=0;i<flights.Count;i++)
         {
@@ -259,9 +296,27 @@ internal sealed unsafe partial class Scene
             // If scheduling skipped it, sample the entry on this draw only.
             // The next draw resumes the unmodified optical clock.
             double t=approaching && age>f.Join*1000+Pet.Period ? f.Join : age*.001;
-            Advance(dst,ref f,t);
-            if(Test!=null && f.Frames==1) Test.First(f.Start);
+            f.Time=t;
             flights[n++]=f;
+        }
+        for(int i=n-1;i>=0;i--)
+        {
+            Flight f=flights[i];
+            double q=(f.Time-f.Join)/(4.30-f.Join);
+            double depth=Depth(f.Lane,q);
+            if(q<0)depth=Lerp(1,depth,Ease(f.Time/f.Join));
+            int layer=Math.Min(bands-1,Math.Max(0,(int)((1+depth)*(bands*.5))));
+            f.Next=first[layer];first[layer]=i;
+            flights[i]=f;
+        }
+        for(int j=0;j<bands;j++)
+        for(int i=first[j];i!=-1;)
+        {
+            Flight f=flights[i];
+            if(f.Time<4.30)Advance(dst,ref f,f.Time);
+            if(Test!=null && f.Frames==1) Test.First(f.Start);
+            flights[i]=f;
+            i=f.Next;
         }
         if(n<flights.Count) flights.RemoveRange(n,flights.Count-n);
         if(n==0) foreach(Cap k in keys) k.ResetUntil=0;
@@ -273,6 +328,6 @@ internal sealed unsafe partial class Scene
     internal bool Surface(int x,int y)
     {
         return (uint)x<Width && (uint)y<DisplayHeight &&
-            ((y<BoardTop && (idle[Draft?(y&~1)*Width+(x&~1):y*Width+x]>>24)>=34) || DeckSurface(x,y));
+            ((y<BoardTop && (idle[Draft?GridPixel(x,y):y*Width+x]>>24)>=34) || DeckSurface(x,y));
     }
 }
