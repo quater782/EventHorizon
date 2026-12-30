@@ -4,7 +4,7 @@ internal sealed unsafe partial class Scene
 {
     struct Spark
     {
-        internal double Start, Last, Age, Turns, Phase, X, Y, Distance, Side, Bank, Heading;
+        internal double Start, Last, Age, Drop, Turns, Phase, X, Y, Distance, Side;
         internal bool Fired,Pair;
     }
     readonly Spark[] sparks=new Spark[5];
@@ -25,7 +25,7 @@ internal sealed unsafe partial class Scene
         chain=now-cadence<610?chain+1:1;
         cadence=now;
         sparks[sparkIndex]=new Spark{Start=now,Last=now,Phase=az,Fired=true,Pair=chain%3==0,
-            Side=ci*cr<0?-1:1,Bank=.78*Ease((.43-Math.Abs(si))/.34),Heading=Bearing*Rad,
+            Side=ci*cr<0?-1:1,
             X=x,Y=y,Distance=Math.Min(8.85,5.92+.32*Math.Sqrt(dx*dx+dy*dy)*LightCone.Critical/ViewRadius)};
         sparkIndex=(sparkIndex+1)%sparks.Length;
         shining=true;
@@ -72,12 +72,22 @@ internal sealed unsafe partial class Scene
     }
     // The streak starts on the clicked ray, winds around the photosphere
     // and only then plunges. The optical clock also drives the key flights.
-    const double SparkPeriod=3520;
-    static double SparkTurns(double t){return t*(2.51+.62*t);}
+    const double SparkPeriod=Infall*1000;
+    const double SparkLaunch=.011;
     static double SparkRadius(double outer,double t)
     {
-        double r=Lerp(outer,3.65,t*(.63+.37*t));
-        return Lerp(r,1,Ease((t-.79)/.21));
+        return InfallRadius(outer,4.54,.047,t);
+    }
+    static double SparkTurns(double outer,double a,double b)
+    {
+        // Midpoint integration, subdivided only after missed clock ticks.
+        double sum=0;
+        while(a<b){
+            double end=Math.Min(b,a+1.0/512);
+            sum+=(end-a)*Spin(SparkRadius(outer,(a+end)*.5));
+            a=end;
+        }
+        return sum;
     }
     XY SparkImage(double r,double phi,double side,int image)
     {
@@ -109,48 +119,92 @@ internal sealed unsafe partial class Scene
         double energy=strength*d/steps;
         for(int i=0;i<steps;i++){
             XY k=InterpolateRay(x,y,u,v,(i+.5)/steps);
-            Glow(dst,Cx+k.X,Cy+k.Y,2.23,.37*energy,0xff121421);
-            Glow(dst,Cx+k.X,Cy+k.Y,3.20,.11*energy,color);
-            Glow(dst,Cx+k.X,Cy+k.Y,1.18,.97*energy,color);
+            Glow(dst,Cx+k.X,Cy+k.Y,4.25,.24*energy,color,true);
+            Glow(dst,Cx+k.X,Cy+k.Y,1.67*(.5+.5*LightScale),1.06*energy,color,true);
         }
     }
-    static double SparkPhase(ref Spark s,double phase,double turns)
-    {
-        // At grazing incidence a few degrees of far-side motion map
-        // across a broad arc. Reserve part of each lap for that passage.
-        // The orbital axis is set at launch and stays fixed in space.
-        double phi=phase-Tau*turns;
-        return phi-s.Bank*Math.Cos(phi+s.Heading);
-    }
+    // Make the core survive the area filter on a small pet. Keep a
+    // different hue from the brightest part of the selected gas spectrum.
+    double LightScale {get{return .46+54.0/Math.Max(20,ViewSize);}}
+    uint Tracer {get{return Palette==1?0xffffa536u:Palette==3?0xffffaf54u:0xff38d5ffu;}}
     void SparkTip(uint* dst,XY tip,double fade,uint tint)
     {
-        Glow(dst,tip.X,tip.Y,2.25,.74*fade,0xff121421);
-        Glow(dst,tip.X,tip.Y,3.45,.25*fade,tint);
-        Glow(dst,tip.X,tip.Y,1.59,fade,0xfffff8ea);
+        if(fade<.006)return;
+        double crowd=Ease((flights.Count-7)/43.0);
+        double size=LightScale*(1-.20*crowd);
+        double glow=.65+.35*size;
+        double power=Math.Min(1.12,1.29*fade);
+        uint hue=Tracer;
+        // Light adds to both the underlying window and the disk. A very
+        // bright annulus can clip to white, so keep colour in the hot core.
+        Glow(dst,tip.X,tip.Y,11.4*glow,.19*power,hue,true);
+        Glow(dst,tip.X,tip.Y,7.8*glow,.33*power,tint,true);
+        double glint=power*(1-Ease((flights.Count-4)/24.0));
+        if(glint>.03)
+        {
+            for(int j=-11;j<=11;j++)
+            {
+                double a=1-Math.Abs(j)/12.0;
+                double d=j*glow;
+                Glow(dst,tip.X+d*cr,tip.Y+d*sr,1.42*glow,.78*glint*a*a,0xfffffbef,true);
+                if(j>=-7 && j<=7)
+                    Glow(dst,tip.X-d*sr,tip.Y+d*cr,1.24*glow,.50*glint*(1-Math.Abs(j)/8.0),hue,true);
+            }
+        }
+        Glow(dst,tip.X,tip.Y,5.64*size,1.33*power,hue);
+        Glow(dst,tip.X,tip.Y,3.26*size,1.78*power,0xfffffdf6,true);
+    }
+    // Direct light can be eclipsed for several seconds at a grazing
+    // angle. The unresolved secondary image spreads tangentially along
+    // the critical curve. Its centroid and direction come from that ray.
+    void GrazingImage(uint* dst,XY other,double power,uint tint)
+    {
+        if(power<.018)return;
+        double u=other.X-Cx,v=other.Y-Cy;
+        double d=Math.Sqrt(u*u+v*v);
+        if(d<.001)return;
+        u/=d;v/=d;
+        double radius=Math.Max(d,ViewRadius+1.46);
+        for(int j=-7;j<=7;j++)
+        {
+            double energy=power*(1-j*j/56.0);
+            double r=radius-.5*j*j/radius;
+            double x=Cx+r*u-j*v,y=Cy+r*v+j*u;
+            Glow(dst,x,y,2.86,.203*energy,tint,true);
+            Glow(dst,x,y,1.46,.79*energy,0xfffffaf0,true);
+        }
+        double wing=power*(1-.36*Ease((flights.Count-8)/30.0));
+        double rim=radius+2.45*LightScale;
+        if(wing>.05)SparkTip(dst,new XY(Cx+rim*u,Cy+rim*v),wing,tint);
     }
     void SparkTrail(uint* dst,ref Spark s,double t,int star)
     {
         uint tint=star==1?Warm:Cool;
-        double head=s.Phase+star*Math.PI;
-        double fade=Ease((1-t)/.135);
+        double phi=s.Phase+star*Math.PI-Tau*s.Turns;
+        double fade=Ease((1-t)/.052)*Ease((1-s.Drop)/.22);
         XY tip=new XY(),prev=new XY(),other=new XY();
         double length=0;
         for(int k=0;k<48;k++){
-            double a=Math.Max(0,t-k*.00136);
-            double trail=Rate==0?0:SparkTurns(t)-SparkTurns(a);
-            double phi=SparkPhase(ref s,head,s.Turns-trail);
+            double a=Math.Max(0,t-k*.00049);
+            if(k>0 && Rate!=0)phi+=Tau*SparkTurns(s.Distance,a,t-(k-1)*.00049);
             double r=SparkRadius(s.Distance,a);
             XY spot=SparkImage(r,phi,s.Side,0);
-            XY at=Tween(new XY(s.X,s.Y),spot,Ease(a/.07));
-            XY echo=SparkImage(r,phi,s.Side,1);
-            if(k==0)tip=at;
+            XY at=Contract(Tween(new XY(s.X,s.Y),spot,Ease((a+s.Drop)/SparkLaunch)),s.Drop);
+            XY echo=Contract(SparkImage(r,phi,s.Side,1),s.Drop);
+            if(k==0){
+                tip=at;
+                double u=tip.X-Cx,v=tip.Y-Cy;
+                double grazing=Ease((ViewRadius+9-Math.Sqrt(u*u+v*v))/11);
+                GrazingImage(dst,echo,grazing*fade*Ease(a/SparkLaunch)*Ease((r-1.8)/.95),tint);
+            }
             else{
                 double x=prev.X-at.X,y=prev.Y-at.Y;
                 length+=Math.Sqrt(x*x+y*y);
                 if(length>112)break;
                 double power=fade*Ease(1-k/48.0)*Ease(1-length/112);
+                if(a<SparkLaunch)power*=1-Ease((t-SparkLaunch)/.004);
                 SparkLine(dst,prev,at,tint,.84*power);
-                SparkLine(dst,other,echo,tint,.27*power*Ease(a/.09));
+                SparkLine(dst,other,echo,tint,.27*power*Ease(a/(SparkLaunch*1.4)));
             }
             prev=at;other=echo;
             if(a==0)break;
@@ -167,12 +221,13 @@ internal sealed unsafe partial class Scene
             Spark s=sparks[i];
             double t=(now-s.Start)/1940;
             if(now>=s.Last){
-                double speed=Rate==0?1:Rates[Rate]/Rates[2];
-                double age=s.Age+speed*(now-s.Last)/SparkPeriod;
-                if(Rate!=0)s.Turns+=SparkTurns(age)-SparkTurns(s.Age);
+                if(Rate==0)s.Drop=Math.Min(1,s.Drop+(now-s.Last)/StoppedFall);
+                double delta=(now-s.Last)*Rates[Rate]/DiskPeriod;
+                double age=Math.Min(1,s.Age+delta);
+                if(Rate!=0)s.Turns+=SparkTurns(s.Distance,s.Age,age);
                 s.Age=age;s.Last=now;sparks[i]=s;
             }
-            if(s.Age>=1){sparks[i].Fired=false;continue;}
+            if(s.Age>=1 || s.Drop>=1){sparks[i].Fired=false;continue;}
             shining=true;
             if(t<0)continue;
             double ring=ViewRadius*(1+.96*Ease(t*2.9));

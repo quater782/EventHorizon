@@ -11,7 +11,7 @@ internal sealed unsafe partial class Scene
     internal sealed class Cap
     {
         public int X,Y,W,H;
-        public uint[] Pixels,Refracted,Albedo;
+        public uint[] Pixels,Albedo;
         public bool Accent;
         public double ResetUntil;
     }
@@ -19,14 +19,21 @@ internal sealed unsafe partial class Scene
     {
         public Cap Key;
         public double Start;
-        public int Frames,Stages,Lane,Next;
+        public int Frames,Stages,Lane,Next,Peak;
         public double Time;
-        public double LastAge,Offset,Drop;
+        public double LastAge,Offset,Drop,ArrivalPace;
+        public float[] Approach;
+        public bool Accent;
         public double Bend,JoinX,JoinY,StartX,StartY,Rise,Join;
+        public double RollIn,BankIn,Twist,ShearTime;
         public bool Reverse;
         public double Azimuth0,Azimuth1,Azimuth2,ArcAngle,Radius0,Radius1,Radius2,Radius3;
     }
-    internal const double Duration = 4550;
+    // Optical seconds at the reference 0.25x dial. The launch runs on
+    // wall time, so the first visible response never waits for disk speed.
+    internal const double Infall=DiskPeriod/(1000*.25);
+    internal const double MaxLaunch=2.16;
+    internal const double Duration=(Infall+MaxLaunch)*1000;
     const double Reset = 152;
     internal int Width,Height,Cx,Cy,Radius;
     internal readonly Cap[] Map = new Cap[768];
@@ -68,7 +75,6 @@ internal sealed unsafe partial class Scene
                 var k=new Cap { X=reader.ReadInt32(),Y=reader.ReadInt32()+Headroom,
                                 W=reader.ReadInt32(),H=reader.ReadInt32() };
                 k.Pixels=ReadPixels(reader,k.W*k.H);
-                k.Refracted=new uint[k.Pixels.Length];
                 uint face=k.Pixels[(k.H/3)*k.W+k.W/3];
                 k.Accent=(face>>16&255)>(face&255)+30;
                 if(k.Accent) k.Albedo=(uint[])k.Pixels.Clone();
@@ -230,13 +236,13 @@ internal sealed unsafe partial class Scene
     void KeepProgress(double now)
     {
         double gap=now-previousPaint;
-        if(Active && gap>Pet.Period*2 && gap<Duration)
+        if(Active && gap>Pet.Period*2 && gap<4550)
         {
             double lost=gap-Pet.Period;
             for(int i=0;i<flights.Count;i++)
             {
                 Flight f=flights[i];
-                if(f.Start>previousPaint) continue;
+                if(f.Start>previousPaint || f.LastAge>=f.Join*1000) continue;
                 f.Start+=lost;
                 flights[i]=f;
             }
@@ -323,7 +329,7 @@ internal sealed unsafe partial class Scene
             Flight f=flights[i];
             bool approaching=f.LastAge<f.Join*1000;
             double age=FlightTime(ref f,now-f.Start);
-            if(age>=Duration || f.Drop>=1)
+            if(age>=(f.Join+Infall)*1000 || f.Drop>=1)
             {
                 if(Test!=null) Test.End(f.Frames,f.Stages);
                 continue;
@@ -331,15 +337,22 @@ internal sealed unsafe partial class Scene
             // The shortest projected rim passage lasts just over one frame.
             // If scheduling skipped it, sample the entry on this draw only.
             // The next draw resumes the unmodified optical clock.
-            double t=approaching && age>f.Join*1000+Pet.Period ? f.Join : age*.001;
+            double t=approaching && age>f.Join*1000+Pet.Period*Math.Max(1,Rates[Rate]/Rates[2])+.01 ? f.Join : age*.001;
+            if(f.LastAge>=f.Join*1000)t=Math.Max(f.Join,t);
             f.Time=t;
+            if(t>=f.Join && f.Approach!=null){
+                // The slowest orbit lasts two minutes. Release the switch
+                // and all deck coordinates as soon as its face has melted.
+                f.Approach=null;f.Key=null;
+                f.StartX=f.StartY=f.Azimuth0=f.Radius0=f.Radius1=0;
+            }
             flights[n++]=f;
         }
         for(int i=n-1;i>=0;i--)
         {
             Flight f=flights[i];
-            double q=(f.Time-f.Join)/(4.30-f.Join);
-            double depth=Depth(f.Lane,q);
+            double q=PathIndex(ref f,f.Time);
+            double depth=Depth(f.Lane,Math.Max(0,q));
             if(q<0)depth=Lerp(1,depth,Ease(f.Time/f.Join));
             int layer=Math.Min(bands-1,Math.Max(0,(int)((1+depth)*(bands*.5))));
             f.Next=first[layer];first[layer]=i;
@@ -349,7 +362,7 @@ internal sealed unsafe partial class Scene
         for(int i=first[j];i!=-1;)
         {
             Flight f=flights[i];
-            if(f.Time<4.30)Advance(dst,ref f,f.Time);
+            Advance(dst,ref f,f.Time);
             if(Test!=null && f.Frames==1) Test.First(f.Start);
             flights[i]=f;
             i=f.Next;

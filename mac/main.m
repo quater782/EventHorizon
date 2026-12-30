@@ -62,8 +62,9 @@ static int bench(void) {
     if(!eh_init(1)) return 2;
     eh_options(2,0,0,0);
     static const int pattern[]={0,40,14,6,18,123,76,83,49,36,38,31};
-    double total=0, first=0, costs[301];
-    for(int i=0;i<301;i++) {
+    enum { sampleCount=1681 };
+    double total=0, first=0, costs[sampleCount];
+    for(int i=0;i<sampleCount;i++) {
         double t=i*(1000.0/30),a=now();
         if(i<120) for(int k=0;k<2;k++) {
             int code=pattern[(2*i+k)%12];
@@ -77,12 +78,13 @@ static int bench(void) {
         while(j && costs[j-1]>dt){costs[j]=costs[j-1];j--;}
         costs[j]=dt;
         if(i==45 && !saveFrame(@"typing.png")) return 3;
-        if(i==295 && !saveFrame(@"idle.png")) return 3;
+        if(i==sampleCount-6 && !saveFrame(@"idle.png")) return 3;
     }
-    printf("Offscreen synthetic 30 Hz timeline, 60 makes/s, 301 frames\n");
+    printf("Offscreen synthetic 30 Hz timeline, 60 makes/s, %d frames\n",sampleCount);
     printf("starts=%d first=%d complete=%d cold_frame_ms=%.3f mean_ms=%.3f p95_ms=%.3f p99_ms=%.3f\n",
-           eh_count(0),eh_count(1),eh_count(2),first,total/301,costs[285],costs[297]);
+           eh_count(0),eh_count(1),eh_count(2),first,total/sampleCount,costs[sampleCount*95/100],costs[sampleCount*99/100]);
     if(eh_count(0)!=240 || eh_count(1)!=240 || eh_count(2)!=240) return 4;
+    eh_clear();
     // A paced run in addition to the accelerated timeline. Measure the
     // renderer, not the desktop or display server. Keep this out of production.
     static double tick[241],firstDraw[42];
@@ -93,7 +95,7 @@ static int bench(void) {
     dispatch_source_t clockSource=ticker(1./30,queue,^{
         if(frames>=241)return;
         int n=frames++;
-        double frame=now(),at=frame-begin+11000;
+        double frame=now(),at=frame-begin+sampleCount*(1000.0/30);
         BOOL make=n<210 && n%5==0;
         if(make){
             int key=pattern[(n/5)%12];
@@ -120,20 +122,20 @@ static int bench(void) {
     printf("interval_ms p50=%.3f p95=%.3f p99=%.3f; same-frame make_to_draw_ms p50=%.3f p95=%.3f p99=%.3f\n",
         tick[119],tick[227],tick[237],firstDraw[20],firstDraw[39],firstDraw[41]);
     eh_clear();
-    double worst=0;
+    double worst=0,base=sampleCount*(1000.0/30)+elapsed+200;
     for(int i=0;i<60;i++) {
         double a=now();
         eh_view(4+i,2*i-50,0,1,i==59?2:1);
-        eh_frame(pixels,26000+i*33,-1,-1,0,0,0);
+        eh_frame(pixels,base+i*33,-1,-1,0,0,0);
         worst=fmax(worst,now()-a);
     }
-    for(int i=0;i<22;i++) eh_frame(pixels,28000+i*33,-1,-1,0,0,0);
+    for(int i=0;i<22;i++) eh_frame(pixels,base+2000+i*33,-1,-1,0,0,0);
     if(!saveFrame(@"orbit.png") || !eh_surface(258,CY,0)) return 6;
     uint32_t *test=malloc(256*144*4);
     for(int k=0;k<256*144;k++) test[k]=(k%16<8)?0xff204076:0xffbb8b33;
     eh_patch(test,256,144,256,0,0);free(test);
-    eh_tap(263,TOP+125,29000);
-    eh_frame(pixels,29300,-1,-1,0,0,0);
+    eh_tap(263,TOP+125,base+3000);
+    eh_frame(pixels,base+3300,-1,-1,0,0,0);
     if(!saveFrame(@"lens.png")) return 7;
     // Exercise the interactive camera and lens together without requesting
     // screen capture. The same source pixels must never cross the shadow.
@@ -147,17 +149,17 @@ static int bench(void) {
         eh_patch(stripe,104,60,104,0,0);
         eh_drag(1,0,360./144/.49,0,&elev,&tilt,&head);
         if(elev< -10)underside++;
-        eh_frame(pixels,29333+n*1000./30,-1,-1,0,0,0);
+        eh_frame(pixels,base+3333+n*1000./30,-1,-1,0,0,0);
         if((pixels[CY*W+258]>>24)!=255)return 14;
     }
     eh_drag(2,0,0,0,&elev,&tilt,&head);
     if(!underside || fabs(elev-63)>.001 || fabs(tilt-68)>.001)return 15;
     eh_view(15,-12,0,1,3);
-    for(int j=0;j<64;j++)eh_frame(pixels,34133+j*1000./30,-1,-1,0,0,0);
+    for(int j=0;j<64;j++)eh_frame(pixels,base+8133+j*1000./30,-1,-1,0,0,0);
     printf("full screen-space turn with 144 moving synthetic backgrounds, continuous preset and opaque centre OK\n");
     // The interleaved projection must update the background without
     // advancing the disk or uncovering any pixel of the shadow.
-    eh_frame(pixels,36290,-1,-1,0,0,1);
+    eh_frame(pixels,base+10290,-1,-1,0,0,1);
     uint32_t previous[W*SKY];memcpy(previous,pixels,sizeof previous);
     for(int n=0;n<12;n++){
         eh_patch(stripe,104,60,104,n%2?3:-3,0);
@@ -175,7 +177,7 @@ static int bench(void) {
     eh_patch(NULL,0,0,0,0,0);
     if(eh_slide(pixels))return 19;
     printf("12 intermediate lens passes, offset source, fixed horizon and release OK\n");
-    eh_frame(pixels,36300,-1,-1,.51,1,0);
+    eh_frame(pixels,base+10300,-1,-1,.51,1,0);
     if(!saveFrame(@"eject.png"))return 7;
     if(eh_audio(0,NULL,0)!=0) return 8;
     for(int i=1;i<=4;i++){

@@ -13,7 +13,7 @@ internal sealed unsafe partial class Scene
 
     void DeckClock()
     {
-        deckPhase=PhaseTime*(Tau/12000);
+        deckPhase=PhaseTime*(Tau/DiskPeriod);
         double a=deckPhase*6;
         deckBank=sr*ci*.094+.022*Math.Sin(a);
         deckPitch=.77+.165*Math.Abs(si)+.038*Math.Cos(a);
@@ -21,7 +21,7 @@ internal sealed unsafe partial class Scene
         deckWave=3.8*Math.Sin(a+1.44);
         // The approaching knot in Disk() and its reflection share a position,
         // including the perspective shift as the disk is turned edge-on.
-        XY keyLight=Project(3.38,-3*deckPhase,0);
+        XY keyLight=Project(KnotRadius(0),-Spin(KnotRadius(0))*deckPhase,0);
         lamp=Cx+(keyLight.X-Cx)*(1.51*Radius/ViewRadius);
     }
 
@@ -94,15 +94,16 @@ internal sealed unsafe partial class Scene
         {
             Flight f=flights[j];
             double ms=now-f.Start;
-            if(ms>1450)break;
-            double tx=f.Key.X+f.Key.W*.5,ty=f.Key.Y+f.Key.H*.5;
+            if(ms>MaxLaunch*1000+730)break;
+            if(f.Key==null && ms>f.Join*1000+730)continue;
+            double tx=f.Key==null?0:f.Key.X+f.Key.W*.5,ty=f.Key==null?0:f.Key.Y+f.Key.H*.5;
             for(int i=0;i<keys.Count;i++)
             {
                 var k=keys[i];
                 double dx=k.X+k.W*.5-tx,dy=k.Y+k.H*.5-ty;
                 double d=Math.Sqrt(dx*dx+dy*dy);
                 double t=(ms-d*1.62)/470;
-                if(t>=0 && t<1)
+                if(f.Key!=null && t>=0 && t<1)
                 {
                     double strength=1/(1+d*d*.00034);
                     double pull=Math.Sin(t*Tau*1.14)*Ease(1-t)*strength;
@@ -274,11 +275,7 @@ internal sealed unsafe partial class Scene
         uint primary=Mix(Cool,Pearl,54);
         foreach(var k in keys)
         {
-            if(!k.Accent){
-                for(int j=0;j<k.Pixels.Length;j++)
-                    k.Refracted[j]=Illuminate(k.Pixels[j],j/k.W,k.H,164);
-                continue;
-            }
+            if(!k.Accent)continue;
             for(int i=0;i<k.Pixels.Length;i++)
             {
                 uint p=k.Albedo[i];
@@ -289,7 +286,6 @@ internal sealed unsafe partial class Scene
                 uint light=Mix(0xff121a2a,primary,lum);
                 if(g>r*.87)light=Mix(light,Pearl,119);
                 k.Pixels[i]=Scale(light,alpha+1);
-                k.Refracted[i]=Illuminate(k.Pixels[i],i/k.W,k.H,164);
             }
         }
     }

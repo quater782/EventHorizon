@@ -6,39 +6,34 @@ using System;
 internal sealed unsafe partial class Scene
 {
     const int RibbonW=128,RibbonH=80;
-    readonly uint[][] emission=new uint[8][];
+    readonly uint[][] emission=new uint[4][];
     int arcPalette=-1;
     void PrepareEmission()
     {
         if(arcPalette==Palette)return; // orientation-independent
         arcPalette=Palette;
-        for(int style=0;style<8;style++)
+        for(int style=0;style<4;style++)
         {
             uint[] pixels=emission[style]??(emission[style]=new uint[RibbonW*RibbonH]);
-            bool dense=(style&2)!=0,accent=(style&1)!=0;
-            uint edge=accent?Warm:Cool,core=accent?Mix(Warm,0xffffffff,178):Pearl;
-            if((style&4)!=0){edge=0xffc84632;core=0xffffad79;}
-            // A dark inner filament and a thin bright edge keep the ribbon
-            // readable against white windows as well as a black sky.
-            uint ink=Mix(0xff091229,edge,24);
+            bool accent=(style&1)!=0;
+            uint edge=Mix(accent?Warm:Cool,Tracer,145),core=Mix(Tracer,0xffffffff,178);
+            if((style&2)!=0){edge=0xffc84632;core=0xffffad79;}
+            // Premultiplied emission only. Taper alpha into the background
+            // instead of drawing a dark outline around the fading light.
             for(int x=0;x<RibbonW;x++)
             for(int y=0;y<RibbonH;y++)
             {
                 double t=x/(RibbonW-1.0),s=2.0*y/(RibbonH-1)-1;
-                double envelope=Math.Sin(Math.PI*t);
-                double head=Math.Exp(-272*(t-.73)*(t-.73));
-                double width=(.08+.123*t+.052*head)*envelope*(dense?.75:1);
-                double d=s/(.018+width);
-                double beam=Ease((1.08-Math.Abs(d))/.59);
-                double edgeLight=Math.Exp(-14*(d+.51)*(d+.51));
-                double fine=Math.Exp(-15*(d-.68)*(d-.68));
-                double shade=Ease((1.6-Math.Abs(d))/.83);
-                double glow=Math.Exp(-12*s*s)*envelope;
-                double alpha=Ease(t/.23)*Ease((1-t)/.15)*(.88*shade+.18*beam+.083*glow+.07*head*glow);
-                uint color=Mix(ink,edge,(uint)(55*shade));
-                color=Mix(color,core,(uint)(256*Clamp01(.12*beam+.94*edgeLight+.68*fine)));
-                color=Mix(color,0xffffffff,(uint)(174*head*beam*beam));
-                pixels[y*RibbonW+x]=Scale(color,(uint)(256*Math.Min(1,alpha)*(dense?.88:1)));
+                double tail=Ease(t/.8)*Ease((1-t)/.105);
+                double head=Math.Exp(-305*(t-.87)*(t-.87));
+                double width=.078+.107*t+.048*head;
+                double d=(s-.025*(1-t))/width;
+                double line=Math.Exp(-1.47*d*d);
+                double warm=Math.Exp(-.31*d*d);
+                double halo=Math.Exp(-6*s*s);
+                double alpha=tail*(.69*line+.28*warm+.089*halo+.12*head*warm);
+                uint color=Mix(edge,core,(uint)(256*Clamp01(.86*line+.10*warm+.13*head)));
+                pixels[y*RibbonW+x]=Scale(color,(uint)(256*Math.Min(1,alpha)));
             }
             // Prefilter the narrow cross-section in texture space so a
             // diagonal streak does not pop between isolated bright pixels.
@@ -55,18 +50,18 @@ internal sealed unsafe partial class Scene
     {
         if(power<.009)return;
         int lane=f.Lane,layer=secondary?2:0;
-        bool dense=flights.Count>36;
         // Use both a time window and a spatial length. A sharp lens alignment
         // no longer makes a single key cover the whole Einstein ring.
         double c=AtLength(lane,layer,q);
-        double length=extent*(secondary?.73:1);
+        double crowd=Ease((f.Peak-9)/46.0);
+        double length=extent*(secondary?.71:1)*(1-.36*crowd);
         // The projected speed vanishes at a tangent. Shorten the emitting
         // segment there instead of folding a long, sharp V over the tip.
         double winding=secondary?0:Ease((q-.20)/.13);
-        double low=Math.Max(AtLength(lane,layer,Math.Max(0,q-Lerp(.22,.027,winding))),c-.67*length);
-        double high=Math.Min(AtLength(lane,layer,Math.Min(1,q+Lerp(.20,.014,winding))),c+.33*length);
+        double low=Math.Max(AtLength(lane,layer,Math.Max(0,q-Lerp(.22,.027,winding))),c-.87*length);
+        double high=Math.Min(AtLength(lane,layer,Math.Min(1,q+Lerp(.20,.014,winding))),c+.13*length);
         if(high-low<.74)return;
-        int n=Math.Max(4,(int)Math.Ceiling((high-low)/(dense?5.3:2.85)));
+        int n=Math.Max(4,(int)Math.Ceiling((high-low)/(2.85+1.55*crowd)));
         // One extra sample on either side gives the correct end tangents.
         XY* points=stackalloc XY[64];
         double* param=stackalloc double[64];
@@ -77,13 +72,13 @@ internal sealed unsafe partial class Scene
             points[i]=Image(lane,u,layer);
             param[i]=u;
         }
-        int style=(dense?2:0)+(f.Key.Accent?1:0);
+        int style=f.Accent?1:0;
         uint red=(uint)(212*Ease((q-.735)/.204));
         double shrink=Ease(f.Drop);
-        fixed(uint* tex=emission[style])fixed(uint* hot=emission[style|4])
+        fixed(uint* tex=emission[style])fixed(uint* hot=emission[style|2])
         {
-            var m=new Material{Tex=tex,Hot=hot,Red=red,W=RibbonW,H=RibbonH,Compact=dense};
-            m.Alpha=(uint)(256*Clamp01(power));
+            var m=new Material{Tex=tex,Hot=hot,Red=red,W=RibbonW,H=RibbonH};
+            m.Alpha=(uint)(256*Clamp01(power*(1-.29*crowd)));
             Vertex pa=new Vertex(),pb=new Vertex();
             for(int i=0;i<=n;i++){
                 XY a=points[i],b=points[i+2],p=points[i+1];
@@ -94,7 +89,7 @@ internal sealed unsafe partial class Scene
                 Body body=BodyAt(lane,t);
                 double depth=Depth(lane,t);
                 double width=(secondary?4.6:7.2)*(.78+.26*Ease((body.r-1)/5)+.17*depth+.13*Math.Abs(body.z));
-                if(ViewSize<=50)width*=1.18;
+                width*=.59+.54*LightScale;
                 double k=width/Math.Max((high-low)*1.22/n,norm);
                 double x=ty*k,y=-tx*k;
                 double u=i*(RibbonW-1.001)/n;

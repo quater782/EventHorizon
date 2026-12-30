@@ -18,7 +18,35 @@ internal sealed unsafe partial class Scene
     readonly short[] tracks=new short[24*257*2];
     readonly int[] shiftA=new int[Bands],shiftB=new int[Bands],weight=new int[Bands];
     readonly double[] speed=new double[Bands];
-    static int Spin(double r){return r<4?3:r<5.85?2:1;}
+    // One angular velocity field for gas, knots, key material and taps.
+    // The plateaux preserve the existing 1:2:3 rotation of bright knots.
+    internal const double DiskPeriod=12000;
+    static double Spin(double r){return 1+Ease((6.23-r)/1.17)+Ease((4.41-r)/.86);}
+    static double KnotRadius(int i){
+        int j=i*13%24;
+        return j<4?3.16+.126*j:j<12?4.42+.09*(j-4):6.24+.156*(j-12);
+    }
+    // A sample index gives finer time resolution at entry and capture.
+    // Changing this sampling density cannot change the physical clock.
+    static double TimeAt(double q){
+        return q<=.25?q*.25:q<.875?.0625+(q-.25)*1.4:.9375+(q-.875)*.5;
+    }
+    static double SampleAt(double time){
+        return time<=.0625?time*4:time<.9375?.25+(time-.0625)/1.4:.875+(time-.9375)*2;
+    }
+    static double InfallRadius(double outer,double band,double settle,double t)
+    {
+        // Tangential velocity belongs to the gas. Vary radial momentum
+        // independently, then sink slowly through successively faster layers.
+        const double plunge=.9375,inner=3.09;
+        double slope=(band-inner)/plunge;
+        if(t>=plunge){
+            double u=Clamp01((t-plunge)/(1-plunge));
+            return inner-slope*(1-plunge)*u*(1-u)-(inner-1)*u*u;
+        }
+        double fall=t>=0?Math.Exp(-t/settle):1-t/settle;
+        return Math.Min(9.999,inner+(band-inner+(outer-band)*fall)*(1-t/plunge));
+    }
     double angleStep;
     static double OrbitStep(double azimuth,double radius,double step)
     {
@@ -33,16 +61,11 @@ internal sealed unsafe partial class Scene
     void ReadDisk(BinaryReader r)
     {
         FilterGas(r.ReadBytes(Bands*Columns));
-        float[] world=new float[EntryCount*321*3];
-        byte[] bytes=r.ReadBytes(world.Length*4);
-        if(bytes.Length!=world.Length*4) throw new InvalidDataException("World lines");
-        Buffer.BlockCopy(bytes,0,world,0,bytes.Length);
-        BindPaths(world);
+        BindPaths();
         for(int j=0;j<Bands;j++)
         {
             double radius=2.94+6.82*j/(Bands-1);
-            speed[j]=Math.Max(1,3.55*Math.Pow(3/radius,1.5));
-            weight[j]=(int)(256*Ease(speed[j]-Math.Floor(speed[j])));
+            speed[j]=Spin(radius);
         }
     }
     // The lens can put a dozen annuli inside one screen pixel. Keep short
@@ -74,17 +97,21 @@ internal sealed unsafe partial class Scene
     }
     void Disk(uint* dst,double now)
     {
-        angleStep=now>lastTick && !Paused ? -Tau*(now-lastTick)*Rates[Rate]/12000 : 0;
-        if(!Paused && now>lastTick)
-            PhaseTime=(PhaseTime+(now-lastTick)*Rates[Rate])%12000;
-        if(PhaseTime>11999.999999)PhaseTime=0;
+        double elapsed=now>lastTick && !Paused?(now-lastTick)*Rates[Rate]:0;
+        angleStep=-Tau*elapsed/DiskPeriod;
+        PhaseTime=(PhaseTime+elapsed)%DiskPeriod;
+        if(PhaseTime>DiskPeriod-.000001)PhaseTime=0;
         lastTick=now;
-        double phase=(PhaseTime%12000)/12000;
+        double phase=PhaseTime/DiskPeriod;
+        // Both texture samples move at exactly the same row velocity.
+        // Blend across one period to reset accumulated shear without a seam.
+        int blend=(int)(256*Ease(phase));
         for(int j=0;j<Bands;j++)
         {
-            int turns=(int)speed[j];
-            shiftA[j]=(int)(phase*turns*Columns*256);
-            shiftB[j]=(int)(phase*(turns+1)*Columns*256);
+            double stride=speed[j]*(Columns*256);
+            shiftA[j]=(int)(phase*stride);
+            shiftB[j]=(int)((phase-1)*stride);
+            weight[j]=speed[j]==(int)speed[j]?0:blend;
         }
         fixed(byte* tex=gas)
         fixed(Ray* table=rays)
@@ -120,8 +147,7 @@ internal sealed unsafe partial class Scene
         // come from depth, so the near lane and the far arc move differently.
         for(int i=0;i<24;i++)
         {
-            double r=3.38+((i*13)%24)*.187;
-            int spin=Spin(r);
+            double spin=Spin(KnotRadius(i));
             double head=1024*(i*.38196601125-phase*spin+4);
             bool major=i%5==2 || i==0;
             double strength=(major?1.0:.54)*(.28+.72*Ease(Math.Abs(si)/.21));
@@ -165,7 +191,22 @@ internal sealed unsafe partial class Scene
             }
         }
     }
-    void Glow(uint* dst,double px,double py,double r,double power,uint color)
+    // Screen-blend emitted light in premultiplied space. Both RGB and
+    // alpha are monotone; even a faint blue halo cannot blacken bright gas.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint LightChannel(uint a,uint b)
+    {
+        return a+b-((a*b+255)>>8);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint Emit(uint bg,uint light)
+    {
+        return LightChannel(bg&255,light&255)|
+            (LightChannel(bg>>8&255,light>>8&255)<<8)|
+            (LightChannel(bg>>16&255,light>>16&255)<<16)|
+            (LightChannel(bg>>24,light>>24)<<24);
+    }
+    void Glow(uint* dst,double px,double py,double r,double power,uint color,bool emit=false)
     {
         if(power<.004) return;
         int left=Math.Max(0,(int)(px-r)),top=Math.Max(0,(int)(py-r));
@@ -179,7 +220,8 @@ internal sealed unsafe partial class Scene
             if(a<=0) continue;
             int offset=y*Width+x;
             uint alpha=(uint)Math.Min(256,power*a*a*256);
-            dst[offset]=Over(dst[offset],Scale(color,alpha));
+            uint fg=Scale(color,alpha);
+            dst[offset]=emit?Emit(dst[offset],fg):Over(dst[offset],fg);
         }
     }
 }

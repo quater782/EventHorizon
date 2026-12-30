@@ -136,52 +136,57 @@ internal sealed unsafe partial class Scene
     int previousLane=-1;
     internal void Seed(int seed){ random=new Random(seed); previousLane=-1; gate=-1; }
     const int EntryCount=48,TrackCount=EntryCount*2;
-    // Angular momentum projected on the line of sight. At zero the cap
-    // approaches almost straight at the eye and its apparent path can stall.
-    double Transverse(int track)
+    int PickLane(XY origin)
     {
-        Body a=bodies[track*321+32],b=bodies[track*321+96];
-        double x=a.y*b.z-a.z*b.y,y=a.z*b.x-a.x*b.z,z=a.x*b.y-a.y*b.x;
-        return Math.Abs((sy*x+cy*y)*ci+si*z)/Math.Max(.001,Math.Sqrt(x*x+y*y+z*z));
-    }
-    int PickLane()
-    {
-        // Reject coincident entries in screen space, then select the bank
-        // at that site. Keep that world line if the observer moves later.
-        int site=random.Next(EntryCount);
+        // Spread recent strikes across the projected sky. Reject by position,
+        // not projected velocity: a velocity threshold at grazing incidence
+        // would funnel every cap to one of the two ends of the disk.
+        int site=random.Next(EntryCount),stride=random.Next(2)==0?17:31;
         XY prev=previousLane>=0?Image(previousLane*321*5,0,0):new XY(-500,-500);
-        int stride=random.Next(2)==0?17:31;
         int best=site;
         double score=-1;
         for(int i=0;i<EntryCount;i++,site=(site+stride)%EntryCount)
         {
-            int track=site;
-            double normal=Transverse(site),other=Transverse(site+EntryCount);
-            if((normal>=.34 && other>=.34)?random.Next(2)==0:other>normal){
-                track+=EntryCount;normal=other;
-            }
+            int track=site+random.Next(2)*EntryCount;
             XY p=Image(track*321*5,0,0);
             double x=p.X-prev.X,y=p.Y-prev.Y,dx=p.X-Cx,dy=p.Y-Cy;
-            if(x*x+y*y<58*58 || dx*dx+dy*dy<(Radius+10)*(Radius+10)) continue;
-            if(normal>score){score=normal;best=track;}
-            if(normal>=.26){best=track;break;}
+            if(x*x+y*y<58*58 || dx*dx+dy*dy<(Radius+12)*(Radius+12))continue;
+            double u=p.X-origin.X,v=p.Y-origin.Y;
+            double space=Math.Min(82*82,.85*(u*u+v*v));
+            for(int j=flights.Count-1;j>=Math.Max(0,flights.Count-8);j--)
+            {
+                Flight old=flights[j];
+                double ax=p.X-old.JoinX,ay=p.Y-old.JoinY;
+                space=Math.Min(space,ax*ax+ay*ay);
+            }
+            if(space>score){score=space;best=track;}
+            if(space>=70*70 || (i>=10 && score>=42*42))break;
         }
         previousLane=best;
         return best;
     }
     // Keep the complete transfer curve. Only the clock changes with disk rate.
     // At rest the azimuth stops and the existing image contracts radially.
+    const double StoppedFall=5200;
     double FlightTime(ref Flight f,double age)
     {
+        // A resize can re-present an older timestamp. Once a face has
+        // melted there is deliberately no key or lift to rewind to.
+        age=Math.Max(age,f.LastAge);
         double join=f.Join*1000;
         double dt=age-Math.Max(join,f.LastAge);
         f.LastAge=age;
         if(dt>0)
         {
-            if(Rate==0) f.Drop=Math.Min(1,f.Drop+dt/(4300-join));
+            if(Rate==0) f.Drop=Math.Min(1,f.Drop+dt/StoppedFall);
             f.Offset+=dt*(Rates[Rate]/Rates[2]-1);
         }
         return age+f.Offset;
+    }
+    static double PathIndex(ref Flight f,double time)
+    {
+        double age=(time-f.Join)/Infall;
+        return age<=0?age:SampleAt(age);
     }
     XY Contract(XY p,double drop)
     {
@@ -192,12 +197,22 @@ internal sealed unsafe partial class Scene
     }
     void Prepare(ref Flight f)
     {
-        int track=PickLane();
+        XY from=Launch(f.Key,f.Start);
+        int track=PickLane(from);
+        f.Accent=f.Key.Accent;
         f.Lane=track*321*5;
         f.Bend=(random.NextDouble()-.5)*192;
         f.Rise=65+random.NextDouble()*88;
         f.Join=.60+random.NextDouble()*.26;
-        XY from=Launch(f.Key,f.Start);
+        // Keep the pose and heating time local to this strike. A burst can
+        // heat later arrivals sooner, never turn an old arc back into a key.
+        double kick=f.Bend/96;
+        f.RollIn=kick*1.31+(kick<0?-.28:.28);
+        f.BankIn=(f.Rise-109)*.019;
+        double scatter=.5+.5*Math.Sin(track*2.13+f.Bend);
+        int recent=0;
+        for(int i=flights.Count-1;i>=0 && recent<12 && f.Start-flights[i].Start<1500;i--)recent++;
+        f.ShearTime=.42+.16*scatter-.14*Ease(recent/12.0);
         f.StartX=from.X; f.StartY=from.Y;
         Aim(ref f);
     }
@@ -211,13 +226,21 @@ internal sealed unsafe partial class Scene
         double d=Math.Max(.5,Math.Sqrt(u*u+v*v));
         double a=Math.Atan2(y,x),arc=Math.Atan2(x*v-y*u,x*u+y*v);
         if(f.Radius0>0) arc+=Tau*Math.Round((f.ArcAngle-arc)/Tau);
-        else f.Reverse=b.X<p.X;
+        else
+        {
+            // A near-side intercept and a long sweep around the far limb
+            // should not have to cover their very different lengths in lockstep.
+            double start=Math.Sqrt(x*x+y*y);
+            double travel=Math.Sqrt((start-d)*(start-d)+start*d*arc*arc);
+            double scale=Rate==1?.0047:Rate==2?.0036:.00245;
+            f.Join=Math.Min(MaxLaunch,.58+.41*f.Join+scale*travel);
+        }
         f.Azimuth0=a;
         f.Radius0=Math.Sqrt(x*x+y*y);
         f.Radius3=d;
         f.JoinX=p.X;f.JoinY=p.Y;
         f.ArcAngle=arc;
-        double dur=f.Join*256/(3*(4.30-f.Join))*Rates[Rate]/Rates[2];
+        double dur=f.Join*256*4/(3*Infall)*Rates[Rate]/Rates[2];
         double tx=b.X-p.X,ty=b.Y-p.Y;
         double radial=dur*(u*tx+v*ty)/d,spin=dur*(u*ty-v*tx)/(d*d);
         double limit=.34+.12*Math.Abs(arc);
@@ -230,10 +253,53 @@ internal sealed unsafe partial class Scene
         double pop=Math.Min(f.Rise,Math.Max(20,.62*span+wide*.70*Math.Max(0,d-121)));
         f.Radius1=Math.Max(Radius+38,f.Radius0-pop);
         f.Azimuth1=.15*arc+f.Bend*(.0009+.0009*wide);
+        // Arc-length timing removes the pause where the last control
+        // point folds back. Build once on release, or when re-aiming.
+        if(f.Approach==null)f.Approach=new float[LaunchSteps+1];
+        XY prev=Curve(ref f,0);
+        double length=0;
+        for(int i=1;i<=LaunchSteps;i++){
+            XY at=Curve(ref f,(double)i/LaunchSteps);
+            double ex=at.X-prev.X,ey=at.Y-prev.Y;
+            length+=Math.Sqrt(ex*ex+ey*ey)+.005;
+            f.Approach[i]=(float)length;
+            prev=at;
+        }
+        f.ArrivalPace=Math.Max(.015,Math.Min(1.52,3*dur*Math.Sqrt(tx*tx+ty*ty)/length));
+        double onset=LaunchDistance(ref f,f.ShearTime);
+        XY l=ApproachPoint(ref f,onset-1),r=ApproachPoint(ref f,onset+1);
+        double delta=Attitude(ref f,f.ShearTime)-Math.Atan2(r.Y-l.Y,r.X-l.X);
+        f.Reverse=Math.Cos(delta)<0;
+        f.Twist=delta-Math.PI*Math.Round(delta/Math.PI);
+    }
+    const int LaunchSteps=32;
+    double Attitude(ref Flight f,double a)
+    {
+        return deckBank*(1-Ease(a))+f.RollIn*a*a*(2-a);
+    }
+    static double LaunchDistance(ref Flight f,double a)
+    {
+        double s=a+a*(1-a)*(.04*(1-a)+(1-f.ArrivalPace)*a);
+        return s*f.Approach[LaunchSteps];
     }
     XY Lift(ref Flight f,double t)
     {
-        double a=Math.Max(0,Math.Min(1,t/f.Join)),b=1-a;
+        return ApproachPoint(ref f,LaunchDistance(ref f,Clamp01(t/f.Join)));
+    }
+    XY ApproachPoint(ref Flight f,double d)
+    {
+        float[] table=f.Approach;
+        d=Math.Max(0,Math.Min(table[LaunchSteps],d));
+        int lo=0,hi=LaunchSteps;
+        while(hi-lo>1){
+            int m=(lo+hi)>>1;
+            if(table[m]<d)lo=m;else hi=m;
+        }
+        return Curve(ref f,(lo+(d-table[lo])/(table[hi]-table[lo]))/LaunchSteps);
+    }
+    XY Curve(ref Flight f,double a)
+    {
+        double b=1-a;
         double s=3*a*b*b,h=3*a*a*b,e=a*a*a;
         double angle=f.Azimuth0+s*f.Azimuth1+h*f.Azimuth2+e*f.ArcAngle;
         double radius=b*b*b*f.Radius0+s*f.Radius1+h*f.Radius2+e*f.Radius3;
@@ -271,7 +337,6 @@ internal sealed unsafe partial class Scene
         public uint Red;
         public int W,H;
         public uint Alpha,Cool,Light,Tint,Behind;
-        public bool Compact;
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static void Swap(ref Vertex a,ref Vertex b){Vertex c=a;a=b;b=c;}
@@ -308,27 +373,6 @@ internal sealed unsafe partial class Scene
             double u=a.U+ux*(left-a.X)+uy*(y-a.Y);
             double v=a.V+vx*(left-a.X)+vy*(y-a.Y);
             int pos=y*Width+left;
-            if(mat.Compact)
-            {
-                // Dense overlapping arcs use prelit texels; preserve every flight,
-                // all optical images, the exact path and all frame deadlines.
-                uint* tex=mat.Tex;
-                uint opacity=mat.Alpha;
-                int ui=(int)((u+.5)*65536),vi=(int)((v+.5)*65536);
-                int du=(int)(ux*65536),dv=(int)(vx*65536);
-                for(int x=left;x<right;x++,pos++,ui+=du,vi+=dv)
-                {
-                    int tx0=ui>>16,ty0=vi>>16;
-                    if((uint)tx0>=(uint)w || (uint)ty0>=(uint)h) continue;
-                    uint c0=tex[ty0*w+tx0];
-                    if(c0==0) continue;
-                    if(mat.Red!=0)c0=Mix(c0,mat.Hot[ty0*w+tx0],mat.Red);
-                    uint weight=opacity;
-                    if(mat.Behind!=0)weight=(weight*(65536-coverage[pos]*mat.Behind))>>16;
-                    dst[pos]=Over(dst[pos],Scale(c0,weight));
-                }
-                continue;
-            }
             int px=(int)(u*65536),py=(int)(v*65536);
             int stepX=(int)(ux*65536),stepY=(int)(vx*65536);
             int maxX=(w-1)<<16,maxY=(h-1)<<16;
@@ -350,68 +394,64 @@ internal sealed unsafe partial class Scene
                 uint opacity=mat.Alpha;
                 if(mat.Behind!=0)opacity=(opacity*(65536-coverage[pos]*mat.Behind))>>16;
                 if(opacity!=256) color=Scale(color,opacity);
-                dst[pos]=Over(dst[pos],color);
+                dst[pos]=mat.Hot!=null?Emit(dst[pos],color):Over(dst[pos],color);
             }
         }
     }
-    void KeyFace(uint* dst,ref Flight f,XY p,double q,double length,double lift,double power)
+    void KeyFace(uint* dst,ref Flight f,XY p,double a,double heat,double power)
     {
         Cap k=f.Key;
-
-        double tilt=Ease((q+.018)/.082);
-        double stretch=Ease((q-.009)/.244);
-        double lens=Ease((q+.001)/.085);
-        double baseW=k.W+(Math.Min(k.W,42)-k.W)*lift;
-        double depth=Depth(f.Lane,q);
-        Body body=BodyAt(f.Lane,q);
-        double perspective=1+depth*.21*lift;
-        double halfHeight=k.H*.5*(1.0-.71*stretch)*perspective;
-        if(ViewSize<=50)halfHeight*=1+.24*stretch;
-        if(q<-.018)
+        double rise=Ease(a),rock=Math.Sin(Math.PI*a);
+        double depth=Depth(f.Lane,0);
+        Body body=BodyAt(f.Lane,0);
+        double scale=(1+.11*rock)*(1+.21*depth*rise);
+        double w=Lerp(k.W,Math.Min(k.W,42),rise)*scale;
+        double h0=k.H*Lerp(deckPitch,1,rise)*scale;
+        double pitch=f.BankIn*rise+(.32+.42*body.z)*rock;
+        uint behind=(uint)(150*Obscured(body,depth)*Ease((rise-.54)/.46));
+        if(heat<=0)
         {
-            double a=f.Join/(4.30-f.Join);
-            double rise=Ease((q+a)/(a-.018));
-            double rock=Math.Sin(Math.PI*rise);
-            double pitch=(.54+.62*body.z)*rock,yaw=(f.Bend*.005+body.z*.70)*rock;
-            double w=baseW*(1+.14*rock)*perspective;
-            // The skirt and the face pivot together, including the first few
-            // frames when a key is still in front of its socket.
-            double yawDeck=deckBank*(1-rise);
-            Tile(dst,k,p,w,k.H*Lerp(deckPitch,1,rise)*(1+.12*rock)*perspective,yaw+yawDeck,pitch,power,.36*rock,
-                 (uint)(228*Obscured(body,depth)*Ease((rise-.54)/.46)));
+            Tile(dst,k,p,w,h0,Attitude(ref f,a),pitch,power,.36*rock,behind);
             return;
         }
-        bool compact=flights.Count>36 && lens>=.99;
-        double crowd=Ease((flights.Count-30)*.015);
-        halfHeight*=1-.39*crowd*stretch;
-        double shear=Ease((q+.005)/(.146+body.z*.038));
-        int pieces=lens==0?1:Math.Min(32,Math.Max(9,(int)(length/(compact?5.2:2.9))));
-        double sgn=f.Reverse?-1:1;
-        double center=AtLength(f.Lane,0,q);
+
+        // The surface stretches on the actual incoming path. The rigid
+        // face melts before contact, so it never snaps into the azimuth
+        // of a nearly stationary or foreshortened ring tangent.
+        double shear=Ease(heat/.61),tilt=Ease(heat/.58),lens=Ease(heat/.38);
+        double stretch=Ease(heat/.53);
+        double halfHeight=h0*.5*Math.Cos(pitch)*(1-(ViewSize<=50?.72:.79)*stretch);
+        double length=Lerp(w,65+19*Math.Abs(body.z)+7*Math.Abs(body.x),stretch);
+        double center=LaunchDistance(ref f,a);
+        double total=f.Approach[LaunchSteps];
+        length=Math.Min(length,total*.97);
+        double offset=Math.Max(.5*length,Math.Min(total-.5*length,center));
+        double sign=f.Reverse?-1:1;
+        double drift=f.Twist*(1-tilt)+f.RollIn*.19*Math.Sin(tilt*Math.PI);
+        double co=Math.Cos(drift),sn=Math.Sin(drift);
         double dx=0,dy=0;
-        if(lens<1)
-        {
-            XY a=Image(f.Lane,0,0),b=Image(f.Lane,.012,0);
-            double angle=Math.Atan2(sgn*(b.Y-a.Y),sgn*(b.X-a.X))*tilt;
-            dx=length*Math.Cos(angle);dy=length*Math.Sin(angle);
+        if(lens<1){
+            XY l=ApproachPoint(ref f,center-1),r=ApproachPoint(ref f,center+1);
+            double tx=r.X-l.X,ty=r.Y-l.Y;
+            double factor=sign*length/Math.Max(.0001,Math.Sqrt(tx*tx+ty*ty));
+            dx=factor*tx;dy=factor*ty;
         }
-        // Each part of the printed face has its own apparent sky coordinate.
-        // The leading edge falls sooner, so it can be inside while the back
-        // of the same key is still tracing the outside of the ring.
-        XY* curve=stackalloc XY[36];
-        int cursor=-1,baseIndex=f.Lane/(321*5)*642;
+        // Trail behind the leading edge once it nears the disk. Never
+        // wrap a still-readable glyph around a reversal of the orbit.
+        int pieces=Math.Max(7,Math.Min(32,(int)(length/2.7)));
+        XY* curve=stackalloc XY[33];
         for(int i=0;i<=pieces;i++)
         {
             double s=(double)i/pieces-.5;
-            double local=Parameter(baseIndex,center+sgn*s*length,ref cursor);
-            XY target=lens>0?Contract(Image(f.Lane,local,0),f.Drop):p;
-            curve[i]=new XY((1-lens)*(p.X+dx*s)+lens*target.X,
-                            (1-lens)*(p.Y+dy*s)+lens*target.Y);
+            XY target=ApproachPoint(ref f,offset+sign*s*length);
+            double x=Lerp(dx*s,target.X-p.X,lens),y=Lerp(dy*s,target.Y-p.Y,lens);
+            curve[i]=new XY(p.X+co*x-sn*y,p.Y+sn*x+co*y);
         }
-        fixed(uint* tex=compact?k.Refracted:k.Pixels)
+        fixed(uint* tex=k.Pixels)
         {
-            var m=new Material {Compact=compact,Tex=tex,W=k.W,H=k.H,Alpha=(uint)(256*power*(1-.075*shear)),
-                 Cool=(uint)(48*tilt+48*shear),Behind=(uint)(120*Obscured(body,depth))};
+            var m=new Material {Tex=tex,W=k.W,H=k.H,Alpha=(uint)(256*power),
+                 Cool=(uint)(38*rock+135*shear),Behind=behind,
+                 Light=(uint)(214*shear),Tint=f.Accent?Warm:Pearl};
             Vertex prevA=new Vertex(),prevB=new Vertex();
             for(int j=0;j<=pieces;j++)
             {
@@ -435,11 +475,11 @@ internal sealed unsafe partial class Scene
             }
         }
     }
-    void LastLight(uint* dst,ref Flight f,double q)
+    void LastLight(uint* dst,ref Flight f,double q,double strength)
     {
         // Only the last exterior caustic remains. Use a direction from the
         // escaping branch and let its redshift take it below visibility.
-        double pulse=Ease((q-.865)/.074)*Ease((1-q)/.066);
+        double pulse=strength*Ease((q-.92)/.046)*Ease((1-q)/.031);
         if(pulse<=0)return;
         XY knot=Image(f.Lane,q,0);
         double x=knot.X-Cx,y=knot.Y-Cy;
@@ -449,76 +489,82 @@ internal sealed unsafe partial class Scene
         double norm=Math.Max(.001,Math.Sqrt(x*x+y*y));
         double d=ViewRadius+1.4+2.5*(1-q);
         double px=Cx+x*d/norm,py=Cy+y*d/norm;
-        Glow(dst,px,py,3.3,.21*pulse,0xffff653a);
-        Glow(dst,px,py,1.28,.72*pulse,0xffffdeb1);
+        SparkTip(dst,new XY(px,py),pulse*.88,0xffffac68);
     }
-    static double TidalLength(double footprint,double q,Body body,double back)
+    void ApproachLight(uint* dst,ref Flight f,XY center,double a,double light)
     {
-        double peak=68+20*Math.Abs(body.z)+13*back+6*Math.Abs(body.x);
-        double stretched=Lerp(footprint,peak,Ease((q+.008)/.177));
-        return stretched*(1-.39*Ease((q-.78)/.19));
+        double tail=Math.Max(0,a-.31);
+        double density=1-.63*Ease((flights.Count-7)/30.0);
+        uint tint=f.Accent?Warm:Cool;
+        XY prev=Lift(ref f,tail*f.Join);
+        int steps=8+(int)((a-tail)*(18+22*Math.Abs(f.ArcAngle)));
+        for(int i=1;i<=steps;i++)
+        {
+            double u=(double)i/steps;
+            XY p=Lift(ref f,Lerp(tail,a,u)*f.Join);
+            double alpha=Ease(u)*density*(1-Ease((a-.88)/.12));
+            Filament(dst,prev,p,tint,(.53+.54*light)*alpha,.85+.32*light);
+            if((i&1)==0)Glow(dst,p.X,p.Y,3.7,.13*alpha,tint);
+            prev=p;
+        }
+        if(light>0) SparkTip(dst,center,light,tint);
     }
     void Advance(uint* dst,ref Flight f,double t)
     {
-        double q=(t-f.Join)/(4.30-f.Join);
+        double q=PathIndex(ref f,t);
         XY center=q<0?Lift(ref f,t):Contract(Image(f.Lane,q,0),f.Drop);
-        double lift=Ease((t-.18)/.5);
-        double depth=Depth(f.Lane,q);
-        Body body=BodyAt(f.Lane,q);
-        double back=Ease((.1-depth)/.96);
-        double redshift=Math.Sqrt(Math.Max(0,1-1/body.r));
-        double power=Ease((1-q)/.105)*Math.Min(1,.12+1.13*redshift);
-        // Tides separate the front and back edge by an apparent distance,
-        // even when the centre travels nearly along the observer's ray.
-        double footprint=Lerp(f.Key.W,Math.Min(f.Key.W,42),lift)*(1+.21*depth*lift);
-        double extent=TidalLength(footprint,q,body,back);
-        double echo=(.12+.82*back+.37*Ease((q-.51)/.34))*Ease((q-.07)/.15);
-        if(t>0 && t<f.Join+.32)
+        double heat=1,light=1,power=1,echo=0;
+        Body body=BodyAt(f.Lane,Math.Max(0,q));
+        if(q<0)
         {
-            double eventTime=t/f.Join,head=Math.Min(1,eventTime);
-            double tail=Math.Max(0,head-.38+Math.Max(0,eventTime-1));
-            double density=flights.Count>44?.24:flights.Count>16?.51:1;
-            uint tint=f.Key.Accent?Pearl:Cool;
-            if(head>tail)
-            {
-                XY prev=Lift(ref f,tail*f.Join);
-                // Bound the angular step on long sweeps. Short strokes
-                // need few vertices, and the halo follows the whole curve.
-                int steps=8+(int)((head-tail)*(18+22*Math.Abs(f.ArcAngle)));
-                for(int i=1;i<=steps;i++)
-                {
-                    double u=(double)i/steps;
-                    XY p=Lift(ref f,Lerp(tail,head,u)*f.Join);
-                    double alpha=Ease(u)*Ease((1.40-eventTime)*2.6)*density;
-                    Filament(dst,prev,p,tint,.61*alpha,.85);
-                    if((i&1)==0) Glow(dst,p.X,p.Y,3.7,.11*alpha,tint);
-                    prev=p;
-                }
-            }
-            double impact=Ease((eventTime-.80)/.24)*Ease((1.38-eventTime)/.34);
-            if(impact>.001)
-            {
-                Glow(dst,f.JoinX,f.JoinY,8.5,.31*impact*density,tint);
-                Glint(dst,new XY(f.JoinX,f.JoinY),Pearl,3.65,.72*impact*density);
-            }
+            double a=Clamp01(t/f.Join);
+            heat=Clamp01((a-f.ShearTime)/(1-f.ShearTime));
+            light=Ease((heat-.37)/.57);
+            if(t>0)ApproachLight(dst,ref f,center,a,light);
+            if(light<1)KeyFace(dst,ref f,center,a,heat,1-light);
         }
-        // The outer cap is still legible. Inside the disk only its continuous
-        // luminous profile follows the two precomputed optical paths.
-        double light=Math.Max(Ease((q-.161)/(.142+.041*Math.Abs(body.z))),Ease(f.Drop/.23));
-        if(f.Drop>0) power*=1-Ease((f.Drop-.78)/.22);
-        if(light<1) KeyFace(dst,ref f,center,q,extent,lift,1-light);
-        if(light>0)
+        else
         {
-            // Around conjunction the primary can cross the silhouette.
-            // Trace the thin opposite image as it grazes the outside of the
-            // photon ring. It is still masked by the same foreground rays.
+            double depth=Depth(f.Lane,q);
+            double redshift=Math.Sqrt(Math.Max(0,1-1/body.r));
+            power=Ease((1-q)/.065)*Math.Min(1,.12+1.13*redshift);
+            if(f.Drop>0)power*=1-Ease((f.Drop-.78)/.22);
+            double back=Ease((.1-depth)/.96);
             double dx=center.X-Cx,dy=center.Y-Cy;
             double near=Ease((ViewRadius+18-Math.Sqrt(dx*dx+dy*dy))/19)*Ease((body.r-2.2)/.9);
-            echo=Math.Max(echo,.83*near);
-            if(echo>.04) Arc(dst,ref f,q,extent*1.06,echo*.91*light*power,true);
-            Arc(dst,ref f,q,extent,light*power,false);
+            echo=Math.Max(.83*near,(.12+.82*back+.37*Ease((q-.51)/.34))*Ease((q-.07)/.15));
+            // A slow dial can leave hundreds of emitters in flight. As
+            // older tails cool, each core keeps its exact two projected
+            // positions. The newest strikes retain their full contrast.
+            // Cooling is one-way. As a burst drains, its faint oldest
+            // particles must not all grow long tails again.
+            f.Peak=Math.Max(f.Peak,flights.Count);
+            double crowded=Ease((f.Peak-12)/54.0);
+            double seconds=Math.Max(0,f.LastAge*.001-f.Join);
+            double old=crowded*Ease((seconds-1.25)/3.1);
+            double detail=1-old;
+            double faint=.095+.22*Math.Min(1,64.0/Math.Max(1,f.Peak));
+            double front=1-.44*Obscured(body,depth);
+            uint tint=f.Accent?Warm:Cool;
+            if(detail>.008){
+                double extent=(38+12*back+17*Math.Abs(body.z))*(1-.39*Ease((q-.78)/.19))*(.48+.52*detail);
+                if(near>.02)GrazingImage(dst,Contract(Image(f.Lane,q,2),f.Drop),near*power*.88*detail,tint);
+                if(echo>.04)Arc(dst,ref f,q,extent*.90,echo*.65*power*detail,true);
+                Arc(dst,ref f,q,extent,power*detail,false);
+            }
+            double core=front*power*(1-Ease((q-.925)/.055));
+            if(core*detail>.004)SparkTip(dst,center,core*detail,tint);
+            if(old>.001){
+                double glow=power*old*faint;
+                uint color=q<.735?Pearl:Mix(Pearl,0xffff9862,(uint)(256*Ease((q-.735)/.204)));
+                Glow(dst,center.X,center.Y,2.12*(.48+.52*LightScale),core*old*faint*1.6,color,true);
+                if(echo*glow>.012){
+                    XY p=Contract(Image(f.Lane,q,2),f.Drop);
+                    Glow(dst,p.X,p.Y,1.31,echo*glow*.59,tint,true);
+                }
+            }
+            if(q>.92 && f.Drop==0)LastLight(dst,ref f,q,detail+old*faint);
         }
-        if(q>.865 && f.Drop==0) LastLight(dst,ref f,q);
         if(Test!=null)
         {
             f.Frames++;
@@ -526,8 +572,8 @@ internal sealed unsafe partial class Scene
             if(t<.14) f.Stages|=1;
             // Stage evidence follows world radius, not the apparent position
             // of a lensed point in a foreshortened view.
-            if(q>=0 && q<.20 && body.r>6 && light<.5) f.Stages|=2;
-            if(q>.18 && extent>24 && r>ViewRadius && power>.1) f.Stages|=4; // exterior tidal image
+            if(q>=0 && q<.20 && body.r>4.5 && light>.95) f.Stages|=2;
+            if(heat>.30 && heat<.84 && r>ViewRadius && light<.88) f.Stages|=4; // exterior tidal image
             if(light>.95 && echo>.1 && power>.3) f.Stages|=8;
             if(body.r<3 && body.r>1.45 && q>.55 && power>.3) f.Stages|=16;
             if(q>.90 && body.r>1 && body.r<1.85 && power<.75 && power>.003) f.Stages|=32;

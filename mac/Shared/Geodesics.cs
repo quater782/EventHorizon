@@ -130,30 +130,32 @@ internal sealed unsafe partial class Scene
         internal float x,y,z,r;
     }
     readonly Body[] bodies=new Body[TrackCount*321];
-    static Body OrbitBody(double x,double y,double z,float r,double settle,int side)
+    void BindPaths()
     {
-        // Keep the entry bank. By the first full revolution the luminous
-        // material has settled into the atmosphere on that side of the disk.
-        double height=Lerp(z,side*.083+.177*z,settle);
-        double scale=Math.Sqrt((1-height*height)/Math.Max(.00001,x*x+y*y));
-        return new Body{x=(float)(x*scale),y=(float)(y*scale),z=(float)height,r=r};
-    }
-    void BindPaths(float[] world)
-    {
-        // A bank to either side of the local horizontal shares the entry
-        // location, energy and prograde velocity. Reflect only the component
-        // normal to that horizontal, without duplicating any asset data.
-        for(int start=0;start<EntryCount*321;start+=321){
-            int center=(start+32)*3;
-            double az=world[center+1],el=world[center+2];
-            double nx=-Math.Sin(el)*Math.Cos(az),ny=-Math.Sin(el)*Math.Sin(az),nz=Math.Cos(el);
-            for(int i=start;i<start+321;i++){
-                double angle=world[i*3+1],lat=world[i*3+2],s=Math.Cos(lat);
-                double x=s*Math.Cos(angle),y=s*Math.Sin(angle),z=Math.Sin(lat);
-                double d=2*(x*nx+y*ny+z*nz);
-                double settle=Ease((i-start-32-64)/60.0);
-                bodies[i]=OrbitBody(x,y,z,world[i*3],settle,1);
-                bodies[i+EntryCount*321]=OrbitBody(x-nx*d,y-ny*d,z-nz*d,world[i*3],settle,-1);
+        // Integrate once in the disk frame. Bank and radial energy vary,
+        // but the axial component always follows the local gas velocity.
+        for(int track=0;track<TrackCount;track++){
+            int i=track%EntryCount,side=track<EntryCount?1:-1;
+            double az=(i+.16*Math.Sin(1.9*i))*Tau/EntryCount;
+            double band=((i*19+7)%48+.5)/EntryCount;
+            double outer=4.76+5.00*Math.Pow(band,1.40);
+            double tilt=.48*Math.Sin(i*2.402+.74);
+            double layer=Math.Min(outer-.54,4.35+1.12*Math.Sin(i*1.71+side*.87));
+            double settle=.033+.015*Math.Cos(i*2.31+side*.56);
+            double bank=side*(.23+.12*Math.Cos(i*1.47));
+            double last=0,r0=outer;
+            for(int k=-32;k<=288;k++){
+                if(k==0){last=0;r0=outer;}
+                double t=TimeAt(k/256.0);
+                double r=InfallRadius(outer,layer,settle,t);
+                if(k>=0)az=OrbitStep(az,(r0+r)*.5,-Tau*(t-last));
+                double angle=k<0?az-Tau*t*Spin(outer):az;
+                double v=Math.Max(0,t)/settle,rem=Math.Exp(-v);
+                double lat=tilt*rem+bank*(v*rem*2+.12*(1-rem));
+                double c=Math.Cos(lat);
+                bodies[track*321+k+32]=new Body{x=(float)(c*Math.Cos(angle)),
+                    y=(float)(c*Math.Sin(angle)),z=(float)Math.Sin(lat),r=(float)r};
+                last=t;r0=r;
             }
         }
     }
@@ -226,7 +228,7 @@ internal sealed unsafe partial class Scene
         }
         for(int i=0;i<24;i++)
         {
-            double row=(2.38+(i*13%24)*.187)*8;
+            double row=(KnotRadius(i)-1)*8;
             int a=(int)row/stride*stride;
             double f=(row-a)/stride;
             for(int j=0;j<=256;j++)
@@ -274,7 +276,8 @@ internal sealed unsafe partial class Scene
             if(d>Shoulder){
                 double limit=1/Math.Sqrt(1/(wide*wide)+aspect*w*w);
                 double t=d-Shoulder;
-                d=Shoulder+t/(1+t*(1/(limit-Shoulder)-1/(239-Shoulder)));
+                double entry=Shoulder+t/(1+t*(1/(limit-Shoulder)-1/(239-Shoulder)));
+                d=Lerp(entry,ScreenRadius(d),Ease((i-lane-32)/84.0));
             }
             float* output=data+i*5;
             output[0]=(float)(u*d);output[1]=(float)(w*d);
