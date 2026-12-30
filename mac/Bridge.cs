@@ -60,10 +60,11 @@ public static unsafe class Bridge
         scene.Rate=rate;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_frame")]
-    public static int Frame(uint* data,double now,int x,int y,double closing,double white)
+    public static int Frame(uint* data,double now,int x,int y,double closing,double white,int pan)
     {
         scene.Hover=scene.Hit(x,y);
-        scene.Draw(data,now,closing,white);
+        scene.Draw(data,now,closing,white,pan!=0);
+        if(scene.CanSlide)scene.Slide(data);
         return scene.Animating?1:0;
     }
     [UnmanagedCallersOnly(EntryPoint="eh_button")]
@@ -80,10 +81,10 @@ public static unsafe class Bridge
         if(draft==2)scene.FinishOrbit();
     }
     [UnmanagedCallersOnly(EntryPoint="eh_drag")]
-    public static void Drag(int mode,double dx,double dy,int shift,double* pitch,double* roll,double* bearing)
+    public static void Drag(int mode,double dx,double dy,int rollDrag,double* pitch,double* roll,double* bearing)
     {
         if(mode==0)scene.GrabView();
-        else if(mode==1)scene.MoveView(dx,dy,shift!=0);
+        else if(mode==1)scene.MoveView(dx,dy,rollDrag!=0);
         else scene.DropView();
         *pitch=scene.TargetPitch;*roll=scene.TargetRoll;*bearing=scene.TargetBearing;
     }
@@ -102,7 +103,20 @@ public static unsafe class Bridge
     [UnmanagedCallersOnly(EntryPoint="eh_size")]
     public static void Size(int zoom) => scene.ViewSize=zoom;
     [UnmanagedCallersOnly(EntryPoint="eh_patch")]
-    public static void Patch(uint* data,int w,int h,int stride) => scene.Backdrop(data,w,h,stride);
+    public static void Patch(uint* data,int w,int h,int stride,int dx,int dy) => scene.Backdrop(data,w,h,stride,dx,dy);
+    [UnmanagedCallersOnly(EntryPoint="eh_patch_age")]
+    public static int PatchAge(double age)
+    {
+        if(age<0){scene.LensWeight=256;return 1;}
+        return scene.AgeBackdrop(age)?1:0;
+    }
+    [UnmanagedCallersOnly(EntryPoint="eh_slide")]
+    public static int Slide(uint* data)
+    {
+        if(!scene.CanSlide) return 0;
+        scene.Slide(data);
+        return 1;
+    }
     [UnmanagedCallersOnly(EntryPoint="eh_audio")]
     public static int Audio(int mode,byte* target,int capacity)
     {

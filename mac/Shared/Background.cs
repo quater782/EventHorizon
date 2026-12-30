@@ -7,7 +7,8 @@ internal sealed unsafe partial class Scene
 {
     struct Refraction
     {
-        internal int output,source;
+        internal int output;
+        internal ushort sx,sy;
         internal byte fx,fy,mix,transmit;
         internal sbyte aaX,aaY;
     }
@@ -19,25 +20,40 @@ internal sealed unsafe partial class Scene
     internal bool Emitter(int x,int y)
     {
         if((uint)x>=Width || (uint)y>=SkyRows)return false;
-        uint p=idle[Draft?GridPixel(x,y):y*Width+x];
+        uint p=idle[y*Width+x];
         return (p>>24)>250 && ((p>>8)&255)>38;
     }
     bool liveBackdrop;
     internal bool HasBackdrop {get{return liveBackdrop && lensCount>0;}}
-    internal void ForgetBackdrop()
+    internal uint LensWeight=256;
+    // Ten ticks bound the usefulness of a captured patch. Fade only the
+    // lens after six missed ticks, preserving the rest of the scene.
+    internal bool AgeBackdrop(double age)
+    {
+        if(age>=10*Pet.Period){
+            if(HasBackdrop){LensWeight=0;ForgetBackdrop(true);}
+            return false;
+        }
+        double fraction=Math.Max(0,Math.Min(1,(10*Pet.Period-age)/(4*Pet.Period)));
+        uint gain=(uint)(256*fraction*fraction*(3-2*fraction)+.5);
+        LensWeight=Math.Min(gain,LensWeight+64);
+        return true;
+    }
+    internal void ForgetBackdrop(bool keepPlanes=false)
     {
         if(refracted!=null){
             Array.Clear(refracted,0,refracted.Length);
             if(portal!=null) Array.Clear(portal,0,portal.Length);
         }
         BackgroundChanged=false;
+        if(!keepPlanes){slideReady=false;LensWeight=256;}
         // Keep the geometry through hover/typing transitions, never pixels.
         liveBackdrop=false;
     }
     internal void DropLensCache()
     {
         ForgetBackdrop();
-        refracted=null;lens=null;
+        refracted=null;lens=null;slideSky=slideFront=null;
         lensCount=sourceWidth=sourceHeight=0;
     }
     struct Bend
@@ -96,7 +112,7 @@ internal sealed unsafe partial class Scene
             // the screen edge have a large footprint in the source texture.
             bool filter=(d<r*1.43 || edge<.98) && i>0 && j>0 &&
                 i<sourceWidth-2 && j<sourceHeight-2 && sourceWidth>160;
-            lens[lensCount++]=new Refraction{output=k,source=j*sourceWidth+i,
+            lens[lensCount++]=new Refraction{output=k,sx=(ushort)i,sy=(ushort)j,
                 fx=(byte)((u-i)*256),fy=(byte)((v-j)*256),
                 aaX=(sbyte)(filter?Math.Round(dx/d):0),aaY=(sbyte)(filter?Math.Round(dy/d):0),
                 mix=(byte)(255*opacity),transmit=(byte)Lerp(a.light,b.light,f)};
@@ -104,7 +120,7 @@ internal sealed unsafe partial class Scene
     }
     // Called only with transient, opaque BGRA at the host's actual sample size.
     // The patch itself is never retained. Keep just the warped display pixels.
-    internal void Backdrop(uint* raw,int w,int h,int stride)
+    internal void Backdrop(uint* raw,int w,int h,int stride,int dx=0,int dy=0)
     {
         if(raw==null || w<3 || h<3 || w>Width || h>SkyRows || stride<w)
         { ForgetBackdrop();return; }
@@ -115,55 +131,92 @@ internal sealed unsafe partial class Scene
             if(refracted==null || refracted.Length<lensCount) refracted=new uint[lens.Length];
         }
         int different=0;
-        bool first=!liveBackdrop;
+        // The map already validates the four taps at its own origin.
+        bool first=!liveBackdrop,offset=dx!=0 || dy!=0;
         fixed(Refraction* map=lens)
         fixed(uint* target=refracted)
         for(int i=0;i<lensCount;i++)
         {
             Refraction* p=map+i;
-            int offset=p->source;
-            if(stride!=w) offset+=(offset/w)*(stride-w);
-            uint* s=raw+offset;
-            uint c=Mix(Mix(s[0],s[1],p->fx),Mix(s[stride],s[stride+1],p->fx),p->fy);
+            // Reproject the same world pixel into the freshest patch. If a
+            // fast move exposed a new strip, leave it transparent until the
+            // next read. Never sample off the DIB or paint a black rectangle.
+            int sx=p->sx+dx,sy=p->sy+dy;
+            if(offset && ((uint)sx>=(uint)(w-1) || (uint)sy>=(uint)(h-1) ||
+               ((p->aaX!=0 || p->aaY!=0) && (sx==0 || sy==0 || sx>=w-2 || sy>=h-2)))){
+                if(target[i]!=0)different++;
+                target[i]=0;
+                continue;
+            }
+            uint* s=raw+sy*stride+sx;
+            uint c=Bilinear(s,stride,p->fx,p->fy);
             int step=p->aaX+stride*p->aaY;
             if(step!=0){
                 uint* near=s+(p->fx>>7)+stride*(p->fy>>7);
                 c=Mix(c,Mix(near[-step],near[step],128),87);
             }
-            uint q=Scale(c|0xff000000,p->transmit+1u)|0xff000000;
+            uint q=(p->transmit==255?c:Scale(c,p->transmit+1u))|0xff000000;
             if(q!=target[i])different++;
             target[i]=q;
         }
         liveBackdrop=true;
         BackgroundChanged=first || different!=0;
     }
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
-    static void GlassPixel(uint* d,uint source,uint mix,byte block)
+    // During a drag only the window origin and the refracted source need
+    // refreshing between simulation ticks. Keep two synthetic planes; neither
+    // contains the captured background. Do not advance any animation twice.
+    uint[] slideSky,slideFront;
+    bool slideReady;
+    internal bool CanSlide { get {return slideReady;} }
+    void SplitFrame(uint* dst)
     {
-        uint color=*d;
-        if(color==0){*d=Scale(source,mix);return;}
-        uint shade=Math.Max(block,Math.Min(255,((color>>8)&255)*2));
-        if(shade==255)return;
-        uint glass=Mix(source,color|0xff000000,shade);
-        *d=Mix(color,glass,mix);
+        if(slideSky==null){
+            slideSky=new uint[Width*SkyRows];slideFront=new uint[Width*Height];
+        }
+        fixed(uint* sky=slideSky)Native.Copy(sky,dst,slideSky.Length*4);
+        for(int i=0;i<slideSky.Length;i++)dst[i]=0;
+    }
+    void SaveFront(uint* dst)
+    {
+        fixed(uint* front=slideFront)Native.Copy(front,dst,slideFront.Length*4);
+        // The host samples its final drag position now, then calls Slide
+        // to combine these planes with the correctly registered background.
+        slideReady=true;
+    }
+    internal void Slide(uint* dst)
+    {
+        int count=Width*SkyRows;
+        fixed(uint* sky=slideSky)fixed(uint* front=slideFront){
+            Native.Copy(dst,sky,4*count);
+            Lens(dst);
+            for(int i=0;i<count;i++){
+                uint p=front[i];
+                if(p!=0)dst[i]=Over(dst[i],p);
+            }
+            Native.Copy(dst+count,front+count,4*(slideFront.Length-count));
+        }
     }
     void Lens(uint* dst)
     {
-        if(!HasBackdrop) return;
+        if(!HasBackdrop || LensWeight==0) return;
         fixed(Refraction* map=lens)
         fixed(uint* target=refracted)
-        fixed(byte* opacity=coverage)
         for(int i=0;i<lensCount;i++)
         {
             Refraction* p=map+i;
             int k=p->output;
-            uint value=target[i],alpha=p->mix+1u;
-            GlassPixel(dst+k,value,alpha,opacity[k]);
+            uint value=target[i],alpha=((p->mix+1u)*LensWeight)>>8;
+            if(value==0)continue;
+            // Put the refracted source underneath the premultiplied gas.
+            // A brightness threshold here used to punch unrefracted holes
+            // in smooth highlights and turn text into dashed contours.
+            uint bg=alpha==256?value:Scale(value,alpha);
+            dst[k]=Over(bg,dst[k]);
             if(!smallGlass)continue;
-            GlassPixel(dst+k+1,value,alpha,opacity[k+1]);
+            dst[k+1]=Over(bg,dst[k+1]);
             k+=Width;
-            GlassPixel(dst+k,value,alpha,opacity[k]);
-            GlassPixel(dst+k+1,value,alpha,opacity[k+1]);
+            dst[k]=Over(bg,dst[k]);
+            dst[k+1]=Over(bg,dst[k+1]);
         }
     }
 }

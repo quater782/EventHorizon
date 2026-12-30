@@ -99,12 +99,12 @@ internal sealed unsafe partial class Scene
         targetPose=Pose.Angles(Pitch,Roll,Bearing);
         grip=true;
     }
-    internal void MoveView(double dx,double dy,bool shift)
+    internal void MoveView(double dx,double dy,bool rollDrag)
     {
         if(!grip || dx==0 && dy==0)return;
         // Screen-space motion. Sensitivity stays usable at 20-40% size.
-        // Shift preserves the original roll/elevation gesture.
-        if(shift) {
+        // The outer disk gives a dedicated roll/elevation grip.
+        if(rollDrag) {
             TargetPitch=Wrap(TargetPitch-.42*dy);
             TargetRoll=Wrap(TargetRoll+.56*dx);
             targetPose=Pose.Angles(TargetPitch,TargetRoll,TargetBearing);

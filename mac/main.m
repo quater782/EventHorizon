@@ -11,7 +11,9 @@
 extern int eh_init(int);
 extern int eh_key(int,int,double);
 extern void eh_options(int,int,int,double);
-extern int eh_frame(uint32_t*,double,int,int,double,double);
+extern int eh_frame(uint32_t*,double,int,int,double,double,int);
+extern int eh_slide(uint32_t*);
+extern int eh_patch_age(double);
 extern int eh_button(int,int);
 extern int eh_count(int);
 extern void eh_view(double,double,double,int,int);
@@ -20,10 +22,10 @@ extern void eh_tap(int,int,double);
 extern int eh_surface(int,int,int);
 extern void eh_clear(void);
 extern void eh_size(int);
-extern void eh_patch(uint32_t*,int,int,int);
+extern void eh_patch(uint32_t*,int,int,int,int,int);
 extern int eh_audio(int,uint8_t*,int);
 
-enum { W=516,H=438,SKY=299 };
+enum { TOP=60,W=516,H=438+TOP,SKY=299+TOP,CY=152+TOP,COMPACT=SKY+5 };
 static const int sizes[]={100,75,50,40,33,25,20},pitches[]={5,15,40,90},rolls[]={0,-12,-16,0};
 #define ITEMS(a) (sizeof(a)/sizeof(*a))
 static uint32_t pixels[W*H];
@@ -67,7 +69,7 @@ static int bench(void) {
             int code=pattern[(2*i+k)%12];
             eh_key(code,0,t); eh_key(code,1,t);
         }
-        eh_frame(pixels,t,-1,-1,0,0);
+        eh_frame(pixels,t,-1,-1,0,0,0);
         double dt=now()-a;
         if(!i) first=dt;
         total+=dt;
@@ -97,7 +99,7 @@ static int bench(void) {
             int key=pattern[(n/5)%12];
             eh_key(key,0,at);eh_key(key,1,at);
         }
-        eh_frame(pixels,at,-1,-1,0,0);
+        eh_frame(pixels,at,-1,-1,0,0,0);
         tick[n]=now();
         if(make) firstDraw[n/5]=tick[n]-frame;
         if(n==240)dispatch_semaphore_signal(done);
@@ -122,16 +124,16 @@ static int bench(void) {
     for(int i=0;i<60;i++) {
         double a=now();
         eh_view(4+i,2*i-50,0,1,i==59?2:1);
-        eh_frame(pixels,26000+i*33,-1,-1,0,0);
+        eh_frame(pixels,26000+i*33,-1,-1,0,0,0);
         worst=fmax(worst,now()-a);
     }
-    for(int i=0;i<22;i++) eh_frame(pixels,28000+i*33,-1,-1,0,0);
-    if(!saveFrame(@"orbit.png") || !eh_surface(258,152,0)) return 6;
+    for(int i=0;i<22;i++) eh_frame(pixels,28000+i*33,-1,-1,0,0,0);
+    if(!saveFrame(@"orbit.png") || !eh_surface(258,CY,0)) return 6;
     uint32_t *test=malloc(256*144*4);
     for(int k=0;k<256*144;k++) test[k]=(k%16<8)?0xff204076:0xffbb8b33;
-    eh_patch(test,256,144,256);free(test);
-    eh_tap(263,125,29000);
-    eh_frame(pixels,29300,-1,-1,0,0);
+    eh_patch(test,256,144,256,0,0);free(test);
+    eh_tap(263,TOP+125,29000);
+    eh_frame(pixels,29300,-1,-1,0,0,0);
     if(!saveFrame(@"lens.png")) return 7;
     // Exercise the interactive camera and lens together without requesting
     // screen capture. The same source pixels must never cross the shadow.
@@ -142,19 +144,38 @@ static int bench(void) {
     int underside=0;
     for(int n=0;n<144;n++){
         for(int j=0;j<104*60;j++)stripe[j]=(j+n)%24<12?0xff207c97:0xffffd786;
-        eh_patch(stripe,104,60,104);
+        eh_patch(stripe,104,60,104,0,0);
         eh_drag(1,0,360./144/.49,0,&elev,&tilt,&head);
         if(elev< -10)underside++;
-        eh_frame(pixels,29333+n*1000./30,-1,-1,0,0);
-        if((pixels[152*W+258]>>24)!=255)return 14;
+        eh_frame(pixels,29333+n*1000./30,-1,-1,0,0,0);
+        if((pixels[CY*W+258]>>24)!=255)return 14;
     }
     eh_drag(2,0,0,0,&elev,&tilt,&head);
     if(!underside || fabs(elev-63)>.001 || fabs(tilt-68)>.001)return 15;
     eh_view(15,-12,0,1,3);
-    for(int j=0;j<64;j++)eh_frame(pixels,34133+j*1000./30,-1,-1,0,0);
+    for(int j=0;j<64;j++)eh_frame(pixels,34133+j*1000./30,-1,-1,0,0,0);
     printf("full screen-space turn with 144 moving synthetic backgrounds, continuous preset and opaque centre OK\n");
-    eh_patch(NULL,0,0,0);
-    eh_frame(pixels,36300,-1,-1,.51,1);
+    // The interleaved projection must update the background without
+    // advancing the disk or uncovering any pixel of the shadow.
+    eh_frame(pixels,36290,-1,-1,0,0,1);
+    uint32_t previous[W*SKY];memcpy(previous,pixels,sizeof previous);
+    for(int n=0;n<12;n++){
+        eh_patch(stripe,104,60,104,n%2?3:-3,0);
+        if(!eh_slide(pixels))return 16;
+        int changedPixels=0;
+        for(int i=0;i<W*SKY;i++)if(pixels[i]!=previous[i]){
+            int dx=i%W-258,dy=i/W-CY;
+            if(dx*dx+dy*dy<59*59)return 17;
+            changedPixels++;
+        }
+        if(changedPixels<500)return 18;
+        memcpy(previous,pixels,sizeof previous);
+    }
+    if(eh_patch_age(400) || !eh_slide(pixels) || (pixels[CY*W+258]>>24)!=255)return 20;
+    eh_patch(NULL,0,0,0,0,0);
+    if(eh_slide(pixels))return 19;
+    printf("12 intermediate lens passes, offset source, fixed horizon and release OK\n");
+    eh_frame(pixels,36300,-1,-1,.51,1,0);
     if(!saveFrame(@"eject.png"))return 7;
     if(eh_audio(0,NULL,0)!=0) return 8;
     for(int i=1;i<=4;i++){
@@ -230,9 +251,13 @@ static void playNoise(void) {
 @property(nonatomic) NSRect sourceFrame;
 @property(nonatomic) int activeButton,lastHover;
 @property(nonatomic) CGDirectDisplayID sourceDisplay;
-@property(nonatomic) BOOL updating;
+@property(nonatomic) BOOL updating,fastGlass,pendingMove;
+@property(nonatomic) NSPoint panOrigin;
+@property(nonatomic) NSRect activeFrame,patchFrame;
+@property(nonatomic,assign) CVPixelBufferRef patch;
+@property(nonatomic) double patchTime,lastMove;
 @property(nonatomic) double permissionCheck,phaseTime,closed,white,lastDraw,interval;
-@property(nonatomic) BOOL active,away,concealed,stowed,press,moved,turn,shiftTurn;
+@property(nonatomic) BOOL active,away,concealed,stowed,press,moved,turn,rollDrag;
 @property(nonatomic) NSPoint anchor,origin;
 - (void)refresh:(id)timer;
 @end
@@ -249,7 +274,7 @@ static void requestFrame(void) {
 - (BOOL)acceptsFirstMouse:(NSEvent*)e {return YES;}
 - (void)drawRect:(NSRect)dirty {
     CGImageRef full=CGBitmapContextCreateImage(canvas);
-    CGImageRef img=CGImageCreateWithImageInRect(full,CGRectMake(0,0,W,hidden?304:H));
+    CGImageRef img=CGImageCreateWithImageInRect(full,CGRectMake(0,0,W,hidden?COMPACT:H));
     CGContextRef c=NSGraphicsContext.currentContext.CGContext;
     CGContextSetBlendMode(c,kCGBlendModeCopy);
     CGContextSetInterpolationQuality(c,kCGInterpolationHigh);
@@ -259,13 +284,29 @@ static void requestFrame(void) {
 - (NSPoint)local {
     NSPoint p=[self convertPoint:self.window.mouseLocationOutsideOfEventStream fromView:nil];
     return NSMakePoint(floor(p.x*W/self.bounds.size.width),
-        floor((self.bounds.size.height-p.y)*(hidden?304:H)/self.bounds.size.height));
+        floor((self.bounds.size.height-p.y)*(hidden?COMPACT:H)/self.bounds.size.height));
+}
+- (void)releasePatch {
+    if(_patch){CVPixelBufferRelease(_patch);_patch=NULL;}
+}
+- (BOOL)panning:(double)t {
+    return glass && !paused && _press && _moved && !_turn && !_concealed && t-_lastMove<90;
+}
+- (void)project:(CVPixelBufferRef)b from:(NSRect)frame {
+    if(!b || NSIsEmptyRect(frame) || CVPixelBufferLockBaseAddress(b,kCVPixelBufferLock_ReadOnly))return;
+    int w=(int)CVPixelBufferGetWidth(b),h=(int)CVPixelBufferGetHeight(b);
+    NSRect rect=self.window.frame;
+    int dx=(int)lrint((NSMinX(rect)-NSMinX(frame))*w/NSWidth(frame));
+    int dy=(int)lrint((NSMaxY(frame)-NSMaxY(rect))*h*W/(NSWidth(frame)*SKY));
+    eh_patch(CVPixelBufferGetBaseAddress(b),w,h,(int)(CVPixelBufferGetBytesPerRow(b)/4),dx,dy);
+    CVPixelBufferUnlockBaseAddress(b,kCVPixelBufferLock_ReadOnly);
 }
 - (void)stopGlass {
+    [self releasePatch];
     _generation++;_starting=_updating=NO;
     SCStream *old=_stream;_stream=nil;
     if(old) [old stopCaptureWithCompletionHandler:^(NSError *err){}];
-    eh_patch(NULL,0,0,0);
+    eh_patch(NULL,0,0,0,0,0);
 }
 - (void)glassFailed {
     [self stopGlass];
@@ -284,10 +325,12 @@ static void requestFrame(void) {
     if([meta[SCStreamFrameInfoStatus] intValue]!=SCFrameStatusComplete)return;
     CVPixelBufferRef b=CMSampleBufferGetImageBuffer(sample);
     if(!b || CVPixelBufferGetPixelFormatType(b)!=kCVPixelFormatType_32BGRA)return;
-    if(CVPixelBufferLockBaseAddress(b,kCVPixelBufferLock_ReadOnly))return;
-    eh_patch(CVPixelBufferGetBaseAddress(b),(int)CVPixelBufferGetWidth(b),(int)CVPixelBufferGetHeight(b),
-        (int)(CVPixelBufferGetBytesPerRow(b)/4));
-    CVPixelBufferUnlockBaseAddress(b,kCVPixelBufferLock_ReadOnly);
+    double t=now();
+    [self releasePatch];
+    if([self panning:t]){
+        // One fresh source only. Apply the latest origin at presentation.
+        _patch=CVPixelBufferRetain(b);_patchFrame=_activeFrame;_patchTime=t;
+    }else {eh_patch_age(-1);[self project:b from:_activeFrame];}
     changed=true;
 }
 - (void)glassUpdate {
@@ -298,7 +341,8 @@ static void requestFrame(void) {
     NSScreen *screen=self.window.screen;
     if(!screen)return;
     CGDirectDisplayID display=[screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
-    if(_stream && display==_sourceDisplay && NSEqualRects(_sourceFrame,rect))return;
+    BOOL fast=[self panning:now()];
+    if(_stream && display==_sourceDisplay && NSEqualRects(_sourceFrame,rect) && _fastGlass==fast)return;
     if(!_stream && !CGPreflightScreenCaptureAccess()){[self glassFailed];return;}
     CGFloat s=rect.size.width/W;
     CGRect source=CGRectMake(NSMinX(rect)-NSMinX(screen.frame),NSMaxY(screen.frame)-NSMaxY(rect),s*W,s*SKY);
@@ -310,8 +354,8 @@ static void requestFrame(void) {
     config.width=2*floor(W*scale/2);config.height=2*floor(SKY*scale/2);
     config.pixelFormat=kCVPixelFormatType_32BGRA;
     config.showsCursor=NO;config.capturesAudio=NO;config.queueDepth=3;
-    config.minimumFrameInterval=CMTimeMake(1,30);
-    _sourceFrame=rect;
+    config.minimumFrameInterval=CMTimeMake(1,fast?60:30);
+    _sourceFrame=rect;_fastGlass=fast;
     // Keep the excluded stream running during both orbit and translation.
     // Coalesce a busy drag to the newest rectangle, never enqueue all moves.
     if(_stream && _sourceDisplay==display){
@@ -322,6 +366,7 @@ static void requestFrame(void) {
                 if(self.stream!=current)return;
                 self.updating=NO;
                 if(error)[self glassFailed];
+                else self.activeFrame=rect;
             });
         }];
         return;
@@ -330,6 +375,7 @@ static void requestFrame(void) {
         SCStream *previous=_stream;_stream=nil;
         [previous stopCaptureWithCompletionHandler:^(NSError *error){}];
     }
+    [self releasePatch];_activeFrame=rect;
     _sourceDisplay=display;_starting=YES;
     NSUInteger idn=++_generation;
     [SCShareableContent getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:NO
@@ -369,6 +415,7 @@ static void requestFrame(void) {
 }
 - (void)refresh:(id)timer {
     double t=now();
+    if(_pendingMove){[self.window setFrameOrigin:_panOrigin];_pendingMove=NO;changed=true;}
     if(!verify && !paused && !tap && t>_permissionCheck) { _permissionCheck=t+3000;updateListening(); }
     NSPoint p=self.local;
     int x=p.x,y=p.y;
@@ -389,6 +436,16 @@ static void requestFrame(void) {
     }
     BOOL transition=hide?_closed<1:_closed>0;
     [self glassUpdate];
+    BOOL pan=[self panning:t] && !transition;
+    if(_patch){
+        BOOL usable=!hide && !paused && glass && eh_patch_age(t-_patchTime);
+        if(usable)[self project:_patch from:_patchFrame];
+        if(!pan || !usable)[self releasePatch];
+    }
+    if(pan && t-_lastDraw<24 && eh_slide(pixels)){
+        self.needsDisplay=YES;
+        return;
+    }
     if(hide && !transition){
         if(!_stowed){
             _stowed=YES;self.window.ignoresMouseEvents=YES;
@@ -400,26 +457,27 @@ static void requestFrame(void) {
         changed=false;
         return;
     }
-    BOOL hit=(unsigned)x<W && (unsigned)y<(hidden?304:H) && (pixels[y*W+x]>>24)>32;
-    if(glass && hit && y<245 && !eh_surface(x,y,0))hit=NO;
+    BOOL hit=(unsigned)x<W && (unsigned)y<(hidden?COMPACT:H) && (pixels[y*W+x]>>24)>32;
+    if(glass && hit && y<TOP+245 && !eh_surface(x,y,0))hit=NO;
     BOOL pass=avoid || hide || (!hit && !_press);
     if(self.window.ignoresMouseEvents!=pass)self.window.ignoresMouseEvents=pass;
     int hover=hidden?0:eh_button(x,y);
-    if(!hover && !hidden && hit && y>240) hover=3;
-    if(!transition && !_stowed && before==_closed && !changed && !_active &&
+    if(!hover && !hidden && hit && y>TOP+240) hover=3;
+    if(!pan && !transition && !_stowed && before==_closed && !changed && !_active &&
        (paused || rate==0) && hover==_lastHover && timer){
         [self timing:avoid || (glass && !paused) || _press?1./30:.08];
         return;
     }
     _lastHover=hover;
     changed=false;
-    _active=eh_frame(pixels,t,x,y,_closed,_white);
+    _active=eh_frame(pixels,t,x,y,_closed,_white,pan);
+    _lastDraw=t;
     self.needsDisplay=YES;
     if(_stowed){
         _stowed=NO;
         if(!verify)[self.window orderFrontRegardless];
     }
-    [self timing:1./30];
+    [self timing:pan?1./60:1./30];
 }
 - (void)save {
     if(verify)return;
@@ -434,8 +492,8 @@ static void requestFrame(void) {
     NSRect r=self.window.frame;
     CGFloat s=zoom/100.0;
     NSRect area=(self.window.screen?:NSScreen.mainScreen).visibleFrame;
-    CGFloat w=round(W*s),h=round((hidden?304:H)*s);
-    CGFloat x=NSMidX(r)-w/2,top=NSMaxY(r)-152*r.size.width/W+152*s;
+    CGFloat w=round(W*s),h=round((hidden?COMPACT:H)*s);
+    CGFloat x=NSMidX(r)-w/2,top=NSMaxY(r)-CY*r.size.width/W+CY*s;
     x=fmin(fmax(NSMinX(area),x),NSMaxX(area)-w);
     top=fmin(fmax(NSMinY(area)+h,top),NSMaxY(area));
     if(r.size.width!=w || r.size.height!=h)
@@ -491,7 +549,7 @@ static void requestFrame(void) {
         add(camera,names[i],30+i,pitch==pitches[i] && roll==rolls[i] && bearing==0);
     }
     [camera addItem:NSMenuItem.separatorItem];
-    [camera addItemWithTitle:@"拖动中心自由翻转，⇧ 拖动调倾角" action:nil keyEquivalent:@""].enabled=NO;
+    [camera addItemWithTitle:@"拖动移动 · ⇧ 拖中心翻转、拖外圈调倾角" action:nil keyEquivalent:@""].enabled=NO;
     NSArray *labels=@[@"静止",@"0.1×",@"0.25×",@"0.5×",@"1×"];
     NSArray *ambient=@[@"关闭",@"细雨",@"海潮",@"深空",@"白噪"];
     NSMenu *speed=sub([@"转速   " stringByAppendingString:labels[rate]]);
@@ -515,8 +573,8 @@ static void requestFrame(void) {
     NSPoint p=self.local;
     _activeButton=eh_button(p.x,p.y);
     _anchor=NSEvent.mouseLocation;_origin=self.window.frame.origin;
-    _shiftTurn=(e.modifierFlags & NSEventModifierFlagShift)!=0;
-    _turn=p.y<SKY && (_shiftTurn || hypot(p.x-258,p.y-152)<=65);
+    _turn=p.y<SKY && (e.modifierFlags & NSEventModifierFlagShift)!=0;
+    _rollDrag=_turn && hypot(p.x-258,p.y-CY)>65;
     _press=YES;_moved=NO;
 }
 - (void)mouseDragged:(NSEvent*)e {
@@ -527,14 +585,21 @@ static void requestFrame(void) {
     if(_turn && !_moved)eh_drag(0,0,0,0,&pitch,&roll,&bearing);
     _moved=YES;
     if(_turn){
-        eh_drag(1,x,-y,_shiftTurn,&pitch,&roll,&bearing);
+        eh_drag(1,x,-y,_rollDrag,&pitch,&roll,&bearing);
         _anchor=p;
         changed=true;[self timing:1./30];
-    }else [self.window setFrameOrigin:NSMakePoint(_origin.x+x,_origin.y+y)];
+    }else{
+        CGFloat scale=MAX(1.,self.window.backingScaleFactor);
+        NSPoint at=NSMakePoint(round((_origin.x+x)*scale)/scale,round((_origin.y+y)*scale)/scale);
+        if(glass && !paused){
+            _panOrigin=at;_pendingMove=YES;_lastMove=now();
+            [self timing:1./60];
+        }else [self.window setFrameOrigin:at];
+    }
 }
 - (void)mouseUp:(NSEvent*)e {
     if(!_press)return;
-    if(_turn && !_activeButton)[self mouseDragged:e];
+    if((_turn || _moved) && !_activeButton)[self mouseDragged:e];
     _press=NO;
     NSPoint p=self.local;
     if(_activeButton && eh_button(p.x,p.y)==_activeButton){
@@ -586,7 +651,7 @@ int main(int argc,char **argv) {
                 zoom=sizes[i];hidden=h;v.permissionCheck=INFINITY;[v options];
                 if(panel.visible || [panel isKeyWindow] || panel.level!=NSFloatingWindowLevel ||
                     !(panel.styleMask & NSWindowStyleMaskNonactivatingPanel) || tap || v.stream || sound ||
-                    fabs(panel.frame.size.width-W*zoom/100.)>1 || fabs(panel.frame.size.height-(h?304:H)*zoom/100.)>1) return 5;
+                    fabs(panel.frame.size.width-W*zoom/100.)>1 || fabs(panel.frame.size.height-(h?COMPACT:H)*zoom/100.)>1) return 5;
             }
             if(v.choices.numberOfItems<10) return 9;
             for(int i=0;i<4;i++){

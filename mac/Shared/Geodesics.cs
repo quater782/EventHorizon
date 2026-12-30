@@ -6,9 +6,10 @@ using System;
 internal static class LightCone
 {
     internal const double Critical=2.598076211353316;
-    const int N=1536, Half=256, Rows=3*Half+1;
+    const int N=1536, Half=256;
+    internal const int Rows=3*Half+1;
     const double Step=Math.PI/Half;
-    static readonly ushort[] inverse=new ushort[(N+1)*Rows];
+    internal static readonly ushort[] inverse=new ushort[(N+1)*Rows];
     static readonly double[] bend=new double[N+1];
 
     static double Impact(double i)
@@ -61,12 +62,21 @@ internal static class LightCone
     }
     internal static double Trace(double col,double phi)
     {
+        double x,y;
+        return Trace(col,phi,out x,out y);
+    }
+    // Analytic derivatives of this bilinear cell. Filtering and radiance
+    // reuse the same four samples, even on very narrow secondary images.
+    internal static double Trace(double col,double phi,out double dc,out double dp)
+    {
         int i=(int)col,j=(int)phi;
         int k=i*Rows+j;
-        double f=phi-j;
-        double a=inverse[k]+f*(inverse[k+1]-inverse[k]);
-        double b=inverse[k+Rows]+f*(inverse[k+Rows+1]-inverse[k+Rows]);
-        return (a+(b-a)*(col-i))*(1.0/65535);
+        double f=phi-j,g=col-i;
+        double l=inverse[k+1]-inverse[k],r=inverse[k+Rows+1]-inverse[k+Rows];
+        double a=inverse[k]+f*l,b=inverse[k+Rows]+f*r;
+        dc=(b-a)*(1.0/65535);
+        dp=(l+g*(r-l))*(1.0/65535);
+        return (a+(b-a)*g)*(1.0/65535);
     }
     static readonly float[] projectionGrid=new float[73*1025];
     static void InitProjection()
@@ -122,10 +132,21 @@ internal sealed unsafe partial class Scene
     readonly Body[] bodies=new Body[TrackCount*321];
     void BindPaths(float[] world)
     {
-        for(int i=0;i<bodies.Length;i++){
-            double angle=world[i*3+1],lat=world[i*3+2],s=Math.Cos(lat);
-            bodies[i]=new Body{x=(float)(s*Math.Cos(angle)),y=(float)(s*Math.Sin(angle)),
-                z=(float)Math.Sin(lat),r=world[i*3]};
+        // A bank to either side of the local horizontal shares the entry
+        // location, energy and prograde velocity. Reflect only the component
+        // normal to that horizontal, without duplicating any asset data.
+        for(int start=0;start<EntryCount*321;start+=321){
+            int center=(start+32)*3;
+            double az=world[center+1],el=world[center+2];
+            double nx=-Math.Sin(el)*Math.Cos(az),ny=-Math.Sin(el)*Math.Sin(az),nz=Math.Cos(el);
+            for(int i=start;i<start+321;i++){
+                double angle=world[i*3+1],lat=world[i*3+2],s=Math.Cos(lat);
+                double x=s*Math.Cos(angle),y=s*Math.Sin(angle),z=Math.Sin(lat);
+                double d=2*(x*nx+y*ny+z*nz);
+                bodies[i]=new Body{x=(float)x,y=(float)y,z=(float)z,r=world[i*3]};
+                bodies[i+EntryCount*321]=new Body{x=(float)(x-nx*d),y=(float)(y-ny*d),
+                    z=(float)(z-nz*d),r=world[i*3]};
+            }
         }
     }
 
@@ -141,7 +162,7 @@ internal sealed unsafe partial class Scene
             Illumination();
             Film();
             ResolveSky(true);
-            InvalidateArcs(false);
+            PrepareEmission();
             return;
         }
         if(ViewRadius>0 && Pitch==pitch && Roll==roll && Bearing==bearing && Palette==palette && draft==Draft) return;
@@ -164,11 +185,12 @@ internal sealed unsafe partial class Scene
         {
             for(int i=0;i<flights.Count;i++)
             {
-                Flight f=flights[i];Aim(ref f);flights[i]=f;
+                Flight f=flights[i];
+                if(f.LastAge<f.Join*1000){Aim(ref f);flights[i]=f;}
             }
             if(escaping) pull=Project(5.4,heading,0);
         }
-        InvalidateArcs();
+        PrepareEmission();
     }
 
     int projectionStep=1;
@@ -206,12 +228,27 @@ internal sealed unsafe partial class Scene
                 tracks[k+1]=(short)Math.Round(projection[m+1]+(projection[m+1028*stride+1]-projection[m+1])*f);
             }
         }
-        // Keys are not constrained to the gas plane. Project both optical
-        // images from the same 3D point even for an upside-down observer.
+        imageStep=fast?2:1;
+        ++cameraRevision;
+    }
+    int cameraRevision;
+    readonly int[] projectedAt=new int[TrackCount];
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
+    void RequireLane(int address)
+    {
+        int track=address/(321*5);
+        if(projectedAt[track]!=cameraRevision)ProjectLane(track);
+    }
+    // Only live lanes need reprojection. An empty scene pays nothing for
+    // trajectories, and repeated makes can reuse both optical branches.
+    void ProjectLane(int track)
+    {
         double rs=ViewRadius/LightCone.Critical;
+        double wide=ScreenRadius(239);
+        double aspect=1/(119*119.0)-1/(wide*wide);
+        int lane=track*321;
         fixed(float* data=transfer)
-        for(int lane=0;lane<bodies.Length;lane+=321)
-        for(int i=lane;i<lane+321;i+=stride)
+        for(int i=lane;i<lane+321;i+=imageStep)
         {
             Body b=bodies[i];
             double x=b.x*cy-b.y*sy,y=b.y*cy+b.x*sy;
@@ -221,12 +258,22 @@ internal sealed unsafe partial class Scene
             double psi=Azimuth(norm,depth)*(256/Math.PI);
             double row=Math.Max(0,Math.Min(71.999,(b.r-1)*8));
             int j=(int)row;
-            double d=ScreenRadius(rs*Lerp(LightCone.Project(psi,j),LightCone.Project(psi,j+1),row-j));
+            double d=rs*Lerp(LightCone.Project(psi,j),LightCone.Project(psi,j+1),row-j);
             double e=-ScreenRadius(rs*Lerp(LightCone.Project(512-psi,j),LightCone.Project(512-psi,j+1),row-j));
+            // An elliptical outer aperture keeps banked approaches clear
+            // of the deck. Compress the radius continuously in every direction
+            // without flattening the tops and bottoms of projected arcs.
+            if(d>Shoulder){
+                double limit=1/Math.Sqrt(1/(wide*wide)+aspect*w*w);
+                double t=d-Shoulder;
+                d=Shoulder+t/(1+t*(1/(limit-Shoulder)-1/(239-Shoulder)));
+            }
             float* output=data+i*5;
             output[0]=(float)(u*d);output[1]=(float)(w*d);
             output[2]=(float)(u*e);output[3]=(float)(w*e);
             output[4]=(float)depth;
         }
+        MeasureLane(track);
+        projectedAt[track]=cameraRevision;
     }
 }

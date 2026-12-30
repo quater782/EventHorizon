@@ -23,10 +23,10 @@ internal sealed unsafe partial class Scene
         int k=(i*257+(col&255))*4+image,l=k+257*4*projectionStep;
         double u=a-col,v=(row-i)/projectionStep;
         var p=projection;
-        double ax=p[k]+(p[k+4]-p[k])*u,ay=p[k+1]+(p[k+5]-p[k+1])*u;
-        double bx=p[l]+(p[l+4]-p[l])*u,by=p[l+1]+(p[l+5]-p[l+1])*u;
         const double m=1.0/64;
-        return new XY(Cx+(ax+(bx-ax)*v)*m,Cy+(ay+(by-ay)*v)*m);
+        XY a0=InterpolateRay(p[k]*m,p[k+1]*m,p[k+4]*m,p[k+5]*m,u);
+        XY b0=InterpolateRay(p[l]*m,p[l+1]*m,p[l+4]*m,p[l+5]*m,u);
+        return new XY(Cx+Lerp(a0.X,b0.X,v),Cy+Lerp(a0.Y,b0.Y,v));
     }
     static double RadiusAt(double outer,double q)
     {
@@ -110,7 +110,7 @@ internal sealed unsafe partial class Scene
     XY Deck(double x,double y,double now,double t)
     {
         XY p=Bed(x,y,now,t);
-        double u=(x-Cx)/174,v=(y-366)/65;
+        double u=(x-Cx)/174,v=(y-DeckDatum)/65;
         double f=Ease((t-.06+.09*v)/.86);
         p.X+=(u*(27-9*v)+.18*(pull.X-Cx))*f;
         p.Y-=f*(64-24*u*u+18*u+11*v);
@@ -133,7 +133,7 @@ internal sealed unsafe partial class Scene
                 double u=(x-Cx)/178.0;
                 XY p=exit?Deck(x,BoardTop,now,t):DeckPoint(x,BoardTop,0);
                 XY q=exit?Deck(x,Height-1,now,t):DeckPoint(x,Height-1,0);
-                XY tip=exit?new XY(pull.X+u*37,pull.Y-12*u):new XY(Cx+u*132,366-16*(1-u*u));
+                XY tip=exit?new XY(pull.X+u*37,pull.Y-12*u):new XY(Cx+u*132,DeckDatum-16*(1-u*u));
                 p=Tween(p,tip,k);q=Tween(q,tip,k);
                 Vertex c=new Vertex(p.X,p.Y,x,0),d=new Vertex(q.X,q.Y,x,Height-BoardTop-1.001);
                 if(x!=80)
@@ -154,12 +154,12 @@ internal sealed unsafe partial class Scene
     XY Infinity(double u)
     {
         double a=Tau*u-Math.PI*.5;
-        return new XY(Cx+150*Math.Sin(a),336-48*Math.Sin(2*a));
+        return new XY(Cx+150*Math.Sin(a),Headroom+336-48*Math.Sin(2*a));
     }
     void OrbitKey(uint* dst,Cap k,int index,double t,double now)
     {
         double x=k.X+k.W*.5,y=k.Y+k.H*.5;
-        double u=(x-Cx)/165,v=(y-322)/84;
+        double u=(x-Cx)/165,v=(y-Headroom-322)/84;
         double release=.08+.54*v+.22*(1-u)*.5+.08*Math.Sin(index*3.54);
         double s=Clamp01((t-release)/.76);
         double q=Clamp01((t-release-.76)/1.32);
@@ -212,7 +212,7 @@ internal sealed unsafe partial class Scene
     void Reassemble(uint* dst,Cap k,int index,double t)
     {
         double x=k.X+.5*k.W,y=k.Y+.5*k.H;
-        double u=(x-Cx)/170,v=(y-322)/82;
+        double u=(x-Cx)/170,v=(y-Headroom-322)/82;
         double when=3.80+.54*(1-u)*.5+.20*v;
         if(t<when) return;
         double s=(t-when)/.64;
@@ -258,7 +258,7 @@ internal sealed unsafe partial class Scene
             double p=Ease((t-.17)/1.79);
             double a=Ease(t/.42);
             XY d=Deck(Map[1].X+Map[1].W*.5,Map[1].Y+Map[1].H*.5,capture+t*1000,t);
-            return Tween(d,new XY(108-50*Math.Sin(Math.PI*p),289+47*p-41*Math.Sin(Math.PI*p)+8*Math.Sin(12*t)*(1-p)),a);
+            return Tween(d,new XY(108-50*Math.Sin(Math.PI*p),Headroom+289+47*p-41*Math.Sin(Math.PI*p)+8*Math.Sin(12*t)*(1-p)),a);
         }
         if(t<3.80)
         {
@@ -267,7 +267,7 @@ internal sealed unsafe partial class Scene
         }
         double rise=Ease((t-3.80)/.71);
         double land=Ease((t-4.84)/.52);
-        XY p0=new XY(108+17*rise+25*Math.Sin(rise*Math.PI),336-68*rise+5*Math.Sin((t-4.51)*12)*rise);
+        XY p0=new XY(108+17*rise+25*Math.Sin(rise*Math.PI),Headroom+336-68*rise+5*Math.Sin((t-4.51)*12)*rise);
         Cap esc=Map[1];
         XY slot=DeckPoint(esc.X+esc.W*.5,esc.Y+esc.H*.5,0);
         XY pos=Bow(p0,slot,land,-36,-31);

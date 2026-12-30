@@ -4,7 +4,7 @@ using System;
 // A held switch can keep launching caps, but cannot charge the slingshot by itself.
 internal sealed unsafe partial class Scene
 {
-    const int BoardTop=299;
+    const int BoardTop=SkyRows;
     readonly bool[] down=new bool[768];
     readonly int[] taps=new int[30];
     long tick=-1;
@@ -70,7 +70,7 @@ internal sealed unsafe partial class Scene
     {
         double t=(now-capture)*.001;
         if(Hidden || (escaping && t>.17 && t<5.16))
-            return new XY(82+random.NextDouble()*352,260+random.NextDouble()*26);
+            return new XY(82+random.NextDouble()*352,Headroom+260+random.NextDouble()*26);
         double x=key.X+.5*key.W,y=key.Y+.5*key.H;
         XY p=Bed(x,y,now,t);
         p.Y-=11;
@@ -106,7 +106,7 @@ internal sealed unsafe partial class Scene
         if(Hidden || escaping) return;
         Relax(time);
         double x=key.X+key.W*.5;
-        double y=(key.Y+key.H*.5-366)/63;
+        double y=(key.Y+key.H*.5-DeckDatum)/63;
         for(int i=74;i<=442;i++)
         {
             double d=(i-x)/(228+key.W*.25);
@@ -124,7 +124,7 @@ internal sealed unsafe partial class Scene
     XY Warp(double x,double y,double now,double t)
     {
         int slot=(int)x;
-        double v=(y-366)/63;
+        double v=(y-DeckDatum)/63;
         // One stroke already bends the plate. At high rates the single impulse
         // yields to the stronger sustained field, without clipping its crest.
         double forceLevel=heat+.18*Math.Max(0,1-heat);

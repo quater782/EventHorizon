@@ -22,7 +22,9 @@ internal sealed unsafe partial class Scene
         public int Frames,Stages,Lane,Next;
         public double Time;
         public double LastAge,Offset,Drop;
-        public double Bend,JoinX,JoinY,GuideX,GuideY,StartX,StartY,Rise,Join;
+        public double Bend,JoinX,JoinY,StartX,StartY,Rise,Join;
+        public bool Reverse;
+        public double Azimuth0,Azimuth1,Azimuth2,ArcAngle,Radius0,Radius1,Radius2,Radius3;
     }
     internal const double Duration = 4550;
     const double Reset = 152;
@@ -33,16 +35,21 @@ internal sealed unsafe partial class Scene
     readonly List<Flight> flights = new List<Flight>(224);
     internal bool Active { get { return flights.Count != 0 || escaping; } }
     internal bool Paused,Hidden;
-    internal const int CompactHeight=304;
+    // The original deck asset is authored at 516 x 438. Reserve space
+    // above its origin for the far-side image, halo and moving lens. Both
+    // key sockets and the optical centre remain anchored to the same base.
+    internal const int Headroom=60;
+    internal const int SkyRows=Headroom+299,CompactHeight=SkyRows+5;
+    const int DeckDatum=Headroom+366;
     internal int DisplayHeight { get {return Hidden?CompactHeight:Height;} }
     internal int Hover;
     internal Probe Test; // null in the desktop path
-    static uint[] ReadPixels(BinaryReader reader,int n)
+    static uint[] ReadPixels(BinaryReader reader,int n,int offset=0)
     {
-        var pixels=new uint[n];
+        var pixels=new uint[n+offset];
         byte[] bytes=reader.ReadBytes(n*4);
         if(bytes.Length!=4*n) throw new InvalidDataException();
-        Buffer.BlockCopy(bytes,0,pixels,0,bytes.Length);
+        Buffer.BlockCopy(bytes,0,pixels,4*offset,bytes.Length);
         return pixels;
     }
     public Scene()
@@ -50,15 +57,15 @@ internal sealed unsafe partial class Scene
         using(Stream stream=Assembly.GetExecutingAssembly().GetManifestResourceStream("scene"))
         using(var reader=new BinaryReader(new DeflateStream(stream,CompressionMode.Decompress)))
         {
-            Width=reader.ReadInt32(); Height=reader.ReadInt32();
-            Cx=reader.ReadInt32(); Cy=reader.ReadInt32(); Radius=reader.ReadInt32();
+            Width=reader.ReadInt32(); Height=reader.ReadInt32()+Headroom;
+            Cx=reader.ReadInt32(); Cy=reader.ReadInt32()+Headroom; Radius=reader.ReadInt32();
             int count=reader.ReadInt32();
-            hollow=ReadPixels(reader,Width*Height);
+            hollow=ReadPixels(reader,Width*(Height-Headroom),Width*Headroom);
             idle=new uint[Width*Height];
             for(int i=0;i<count;i++)
             {
                 int code=reader.ReadInt32();
-                var k=new Cap { X=reader.ReadInt32(),Y=reader.ReadInt32(),
+                var k=new Cap { X=reader.ReadInt32(),Y=reader.ReadInt32()+Headroom,
                                 W=reader.ReadInt32(),H=reader.ReadInt32() };
                 k.Pixels=ReadPixels(reader,k.W*k.H);
                 k.Refracted=new uint[k.Pixels.Length];
@@ -141,9 +148,33 @@ internal sealed unsafe partial class Scene
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static uint Mix(uint a,uint b,uint n)
     {
-        uint m=256-n;
-        return ((((a&0xff00ff)*m+(b&0xff00ff)*n)>>8)&0xff00ff) |
-            ((((a>>8&0xff00ff)*m+(b>>8&0xff00ff)*n))&0xff00ff00);
+        // Expand BGRA into independent 16-bit lanes. The final sum in
+        // each lane is in [0,65280], so the packed multiply is exact.
+        return FinishPair(Pair(a,b,n));
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Expand(uint c)
+    {
+        return (c|((ulong)c<<24))&0x00ff00ff00ff00ffUL;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static ulong Pair(uint a,uint b,uint fraction)
+    {
+        ulong left=Expand(a);
+        return unchecked((left<<8)+(Expand(b)-left)*fraction);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint FinishPair(ulong c)
+    {
+        c&=0xff00ff00ff00ff00UL;
+        return (uint)((c>>8)|(c>>32));
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static uint Bilinear(uint* p,int stride,uint x,uint y)
+    {
+        ulong a=(Pair(p[0],p[1],x)>>8)&0x00ff00ff00ff00ffUL;
+        ulong b=(Pair(p[stride],p[stride+1],x)>>8)&0x00ff00ff00ff00ffUL;
+        return FinishPair(unchecked((a<<8)+(b-a)*y));
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     static uint Over(uint bg,uint fg)
@@ -241,20 +272,24 @@ internal sealed unsafe partial class Scene
             if(restore)Native.Copy(p,q,n*4);else Native.Copy(q,p,n*4);
         }
     }
-    public void Draw(uint* dst,double now,double closing=0,double white=0)
+    // A moving host may split the frame to sample the final lens origin
+    // after animation. When CanSlide is set, finish with Slide before submit.
+    public void Draw(uint* dst,double now,double closing=0,double white=0,bool movingLens=false)
     {
         UpdateView(now);
         Polish();
-        BeginArcs();
         KeepProgress(now);
         fixed(uint* p=idle) Native.Copy(dst,p,Width*Height*4);
 
         Disk(dst,now);
         if(Refining)Settle(dst);
+        slideReady=false;
+        bool split=movingLens && closing==0;
+        if(split)SplitFrame(dst);
         bool protect=Active || shining;
         if(protect)Shadow(dst,false);
         DeckClock();
-        Lens(dst);
+        if(!split)Lens(dst);
         if(shining) ContactLight(dst,now);
         if(!Hidden)
         {
@@ -272,6 +307,7 @@ internal sealed unsafe partial class Scene
         if(flights.Count>0) DrawFlights(dst,now);
         if(escaping && !Hidden) EscPilot(dst,(now-capture)*.001);
         if(protect)Shadow(dst,true);
+        if(split)SaveFront(dst);
         if(closing>0) Portal(dst,closing,white);
     }
     void DrawFlights(uint* dst,double now)
@@ -328,6 +364,6 @@ internal sealed unsafe partial class Scene
     internal bool Surface(int x,int y)
     {
         return (uint)x<Width && (uint)y<DisplayHeight &&
-            ((y<BoardTop && (idle[Draft?GridPixel(x,y):y*Width+x]>>24)>=34) || DeckSurface(x,y));
+            ((y<BoardTop && (idle[y*Width+x]>>24)>=34) || DeckSurface(x,y));
     }
 }

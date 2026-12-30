@@ -32,8 +32,8 @@ internal sealed unsafe partial class Scene
     internal void SyncClock(double t){lastTick=t;}
     void ReadDisk(BinaryReader r)
     {
-        gas=r.ReadBytes(Bands*Columns);
-        float[] world=new float[TrackCount*321*3];
+        FilterGas(r.ReadBytes(Bands*Columns));
+        float[] world=new float[EntryCount*321*3];
         byte[] bytes=r.ReadBytes(world.Length*4);
         if(bytes.Length!=world.Length*4) throw new InvalidDataException("World lines");
         Buffer.BlockCopy(bytes,0,world,0,bytes.Length);
@@ -43,6 +43,27 @@ internal sealed unsafe partial class Scene
             double radius=2.94+6.82*j/(Bands-1);
             speed[j]=Math.Max(1,3.55*Math.Pow(3/radius,1.5));
             weight[j]=(int)(256*Ease(speed[j]-Math.Floor(speed[j])));
+        }
+    }
+    // The lens can put a dozen annuli inside one screen pixel. Keep short
+    // periodic, separable filters in material space. Never blur a whole frame.
+    const int GasSize=Bands*Columns;
+    void FilterGas(byte[] source)
+    {
+        gas=new byte[5*GasSize];
+        Array.Copy(source,gas,GasSize);
+        for(int level=1;level<5;level++){
+            int src=(level-1)*GasSize,dst=src+GasSize,h=1<<(level-1);
+            for(int j=0;j<Bands;j++){
+                int above=Math.Max(0,j-h)*Columns+src,below=Math.Min(Bands-1,j+h)*Columns+src;
+                int row=j*Columns;
+                for(int i=0;i<Columns;i++)
+                    source[row+i]=(byte)((gas[above+i]+2*gas[src+row+i]+gas[below+i]+2)>>2);
+            }
+            int k=Math.Max(1,h/2);
+            for(int row=0;row<GasSize;row+=Columns)
+            for(int i=0;i<Columns;i++)
+                gas[dst+row+i]=(byte)((source[row+((i-k)&511)]+2*source[row+i]+source[row+((i+k)&511)]+2)>>2);
         }
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -68,21 +89,29 @@ internal sealed unsafe partial class Scene
         fixed(byte* tex=gas)
         fixed(Ray* table=rays)
         {
-            PaintRays(dst,tex,table,table+baseRays);
-            if(Draft){
-                Reconstruct(dst);
-                PaintRays(dst,tex,table+baseRays,table+rayCount);
-            }
+            PaintRays(dst,tex,table,table+rayCount);
         }
         Knots(dst,phase);
     }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    int Advect(byte* tex,int level,int row,int col)
+    {
+        int offset=level+(row<<9);
+        int a=Sample(tex,offset,col+shiftA[row]),w=weight[row];
+        if(w==0)return a;
+        return a+(((Sample(tex,offset,col+shiftB[row])-a)*w)>>8);
+    }
+    // 3 filter bits, 8 annulus bits, 4 fractional row bits, 17 azimuth bits.
+    // Advect each contributing row at its own rate before interpolating.
     void PaintRays(uint* dst,byte* tex,Ray* start,Ray* end)
     {
         for(Ray* p=start;p<end;p++)
         {
-            int row=p->UV>>17, offset=row<<9, col=(p->UV&131071);
-            int a=Sample(tex,offset,col+shiftA[row]), b=Sample(tex,offset,col+shiftB[row]);
-            dst[p->Pixel]=Mix(p->Dim,p->Bright,(uint)(a+(((b-a)*weight[row])>>8)));
+            int uv=p->UV,row=(uv>>21)&255,col=uv&131071,frac=(uv>>17)&15;
+            int offset=(int)((uint)uv>>29)*GasSize;
+            int value=Advect(tex,offset,row,col);
+            if(frac!=0)value+=((Advect(tex,offset,row+1,col)-value)*frac+8)>>4;
+            dst[p->Pixel]=Mix(p->Dim,p->Bright,(uint)value);
         }
     }
     void Knots(uint* dst,double phase)
@@ -95,7 +124,7 @@ internal sealed unsafe partial class Scene
             int spin=Spin(r);
             double head=1024*(i*.38196601125-phase*spin+4);
             bool major=i%5==2 || i==0;
-            double strength=major?1.0:.52;
+            double strength=(major?1.0:.54)*(.28+.72*Ease(Math.Abs(si)/.21));
             double distance=0,px=0,py=0;
             int count=major?62:19;
             for(int j=0;j<count;j++)
@@ -103,8 +132,8 @@ internal sealed unsafe partial class Scene
                 double angle=(head+j)*.25;
                 int a=(int)angle,m=i*514+((a&255)<<1),n=m+2;
                 double f=angle-a;
-                double x=Cx+(tracks[m]+(tracks[n]-tracks[m])*f)/64;
-                double y=Cy+(tracks[m+1]+(tracks[n+1]-tracks[m+1])*f)/64;
+                XY point=InterpolateRay(tracks[m]/64.0,tracks[m+1]/64.0,tracks[n]/64.0,tracks[n+1]/64.0,f);
+                double x=Cx+point.X,y=Cy+point.Y;
                 double r2=(x-Cx)*(x-Cx)+(y-Cy)*(y-Cy);
                 double alpha=strength*Ease((y-9)/24)*Ease((r2-Radius*Radius)/670);
                 if(j==0)
@@ -119,7 +148,7 @@ internal sealed unsafe partial class Scene
                 else
                 {
                     double len=Math.Sqrt((x-px)*(x-px)+(y-py)*(y-py));
-                    if(len>32)break; // the far-side caustic crosses the line of sight
+                    if(len>32)break; // end a tracer rather than bridge an image jump
                     distance+=len;
                     double trail=1-distance/(major?52:15);
                     if(trail<=0) break;
@@ -127,8 +156,9 @@ internal sealed unsafe partial class Scene
                     for(int k=0;k<steps;k++)
                     {
                         double q=(double)k/steps;
-                        Glow(dst,px+(x-px)*q,py+(y-py)*q,major?1.57:1.16,
-                             alpha*trail*trail,Pearl);
+                        XY ray=InterpolateRay(px-Cx,py-Cy,x-Cx,y-Cy,q);
+                        Glow(dst,Cx+ray.X,Cy+ray.Y,major?1.92:1.52,
+                             alpha*trail*trail*Math.Min(.90,1.5*len/steps),Pearl);
                     }
                 }
                 px=x;py=y;

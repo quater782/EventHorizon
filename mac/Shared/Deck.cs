@@ -4,7 +4,8 @@ using System;
 // launches from its current position on the moving surface, not its atlas cell.
 internal sealed unsafe partial class Scene
 {
-    const int DeckLimit=158;
+    const int DeckLimit=Headroom+158;
+    const int DeckLine=Headroom+338;
     double deckPhase,deckBank,deckPitch,deckSway,lamp,deckWave;
     double impulseTime=double.NegativeInfinity,impulseX;
     uint[] separateDeck;
@@ -27,11 +28,11 @@ internal sealed unsafe partial class Scene
     // Perspective divide of a bowed keyboard, including a camera-dependent rake.
     XY DeckPoint(double x,double y,double lift)
     {
-        double u=(x-Cx)/172,v=(y-366)/62;
+        double u=(x-Cx)/172,v=(y-DeckDatum)/62;
         double z=.067*v-.030*u*sr*ci+lift*.0008;
         double scale=.985/(1-z);
-        return new XY(Cx+deckSway+scale*(x-Cx)-deckBank*(y-366)*.55,
-            338+deckWave+deckBank*(x-Cx)-12*u*u+scale*((y-366)*deckPitch-lift));
+        return new XY(Cx+deckSway+scale*(x-Cx)-deckBank*(y-DeckDatum)*.55,
+            DeckLine+deckWave+deckBank*(x-Cx)-12*u*u+scale*((y-DeckDatum)*deckPitch-lift));
     }
     XY Bed(double x,double y,double now,double t)
     {
@@ -59,9 +60,9 @@ internal sealed unsafe partial class Scene
     }
     bool DeckSurface(int x,int y)
     {
-        if(Hidden || y<236 || y>430) return false;
+        if(Hidden || y<Headroom+236 || y>Headroom+430) return false;
         double u=(x-Cx)/172.0;
-        double v=(y-338-sr*ci*.094*(x-Cx)+12*u*u)/(.77+.165*Math.Abs(si));
+        double v=(y-DeckLine-sr*ci*.094*(x-Cx)+12*u*u)/(.77+.165*Math.Abs(si));
         return Math.Abs(v)<67 && Math.Abs(u)<1.034+.001*v;
     }
     void Resonance(double x,double now)
@@ -77,10 +78,10 @@ internal sealed unsafe partial class Scene
             var k=keys[i];
             double x=k.X+k.W*.5,y=k.Y+k.H*.5;
             double r=Math.Abs(x-lamp);
-            double h=1.12*Math.Cos(deckPhase*6+x*.021+y*.012);
+            double h=1.12*Math.Cos(deckPhase*6+x*.021+(y-Headroom)*.012);
             double band=Math.Max(0,1-r/69);
-            double energy=.12+.73*band+.22*band*Math.Cos((y-317)*.057+deckPhase*6);
-            double sample=now-impulseTime-Math.Abs(x-impulseX)*1.05-(y-312)*1.38;
+            double energy=.12+.73*band+.22*band*Math.Cos((y-Headroom-317)*.057+deckPhase*6);
+            double sample=now-impulseTime-Math.Abs(x-impulseX)*1.05-(y-Headroom-312)*1.38;
             if(sample>=0 && sample<=770)
             {
                 double a=sample/770;
@@ -112,7 +113,7 @@ internal sealed unsafe partial class Scene
                 t=(ms-f.Join*1000-Math.Abs(k.X+k.W*.5-f.JoinX)*1.04)/315;
                 if(t>0 && t<1)
                 {
-                    double echo=Math.Sin(Math.PI*t)*Math.Max(0,(426-k.Y)/121);
+                    double echo=Math.Sin(Math.PI*t)*Math.Max(0,(Headroom+426-k.Y)/121);
                     shine[i]+=.46*echo;
                     recoil[i]+=1.9*echo;
                 }
@@ -159,7 +160,7 @@ internal sealed unsafe partial class Scene
     void Rail(uint* dst,double now,bool rear)
     {
         int length=rear?15:9;
-        double start=rear?96:97,level=rear?309.6:423.2;
+        double start=rear?96:97,level=Headroom+(rear?309.6:423.2);
         XY prev=Bed(start,level,now,0);
         for(int i=1;i<=108;i++)
         {
@@ -249,7 +250,7 @@ internal sealed unsafe partial class Scene
             double u=(i*.61803398875+a/Tau*(2+i%3));
             u-=Math.Floor(u);
             double sx=108+((i*89)%300);
-            XY origin=Bed(sx,307,now,0);
+            XY origin=Bed(sx,Headroom+307,now,0);
             double phi=.37+i*2.39996-deckPhase*Spin(4.6);
             XY hit=Project(4.6,phi,0);
             double q=u*(.62+.38*u);
