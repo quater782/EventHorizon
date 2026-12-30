@@ -34,8 +34,44 @@ internal sealed unsafe partial class Scene
         impulseTime=double.NegativeInfinity;shining=false;chain=0;cadence=double.NegativeInfinity;
         Array.Clear(sparks,0,sparks.Length);
     }
+    // A click sends a lens ripple through the same gas and the refracted
+    // background. It is sampled from this frame only, with no change to the
+    // shadow diameter or the physical orbital clock.
+    void Ripple(uint* dst,double t)
+    {
+        if(t<0 || t>=1)return;
+        if(portal==null)portal=new uint[Width*Height];
+        double radius=ViewRadius,front=radius*(1.04+1.62*t);
+        double spread=6+10*t;
+        double peak=7*Ease(t*7)*Ease((1-t)*1.48);
+        int extent=(int)(front+spread*2.6+1);
+        int start=Math.Max(1,Cy-extent),end=Math.Min(SkyRows-2,Cy+extent);
+        int lo=Math.Max(1,Cx-extent),hi=Math.Min(Width-2,Cx+extent);
+        int first=(start-1)*Width,last=(end+2)*Width;
+        fixed(uint* src=portal)
+        {
+            Native.Copy(src+first,dst+first,(last-first)*4);
+            for(int y=start;y<=end;y++)
+            for(int x=lo;x<=hi;x++)
+            {
+                double dx=x+.5-Cx,dy=y+.5-Cy,d2=dx*dx+dy*dy;
+                if(d2<radius*radius)continue;
+                double d=Math.Sqrt(d2),q=(d-front)/spread;
+                if(q*q>6.25)continue;
+                double wave=peak*Ease((d-radius)/6)*Ease((2.5-Math.Abs(q))*.8)/(1+q*q);
+                double u=x+wave*(dx*.87+.48*dy)/d,v=y+wave*(dy*.87-.48*dx)/d;
+                int i=(int)u,j=(int)v;
+                if(i<0 || i>=Width-1 || j<start-1 || j>end)continue;
+                uint* sample=src+j*Width+i;
+                uint a=(uint)(256*(u-i)),b=(uint)(256*(v-j));
+                dst[y*Width+x]=Mix(Mix(sample[0],sample[1],a),Mix(sample[Width],sample[Width+1],a),b);
+            }
+        }
+        if(HasBackdrop)Array.Clear(portal,first,last-first);
+    }
     void ContactLight(uint* dst,double now)
     {
+        Ripple(dst,(now-cadence)/612);
         shining=false;
         for(int i=0;i<sparks.Length;i++)
         {
@@ -45,7 +81,7 @@ internal sealed unsafe partial class Scene
             if(t>=1){sparks[i].Fired=false;continue;}
             shining=true;
             if(t<0) continue;
-            double ring=ViewRadius*(1+.72*Ease(t*2.4));
+            double ring=ViewRadius*(1+.96*Ease(t*2.9));
             double strength=Ease(1-2.3*t);
             if(strength>.01)
             {
@@ -53,7 +89,7 @@ internal sealed unsafe partial class Scene
                 {
                     double a=n*Tau/222;
                     double fade=.55+.45*Math.Cos(a-s.Phase+7*t);
-                    Glow(dst,Cx+ring*Math.Cos(a),Cy+ring*Math.Sin(a),3.2,.54*strength*fade,Pearl);
+                    Glow(dst,Cx+ring*Math.Cos(a),Cy+ring*Math.Sin(a),2.1,.31*strength*fade,Pearl);
                 }
             }
             int count=s.Pair?2:1;

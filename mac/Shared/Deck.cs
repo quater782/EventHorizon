@@ -18,7 +18,10 @@ internal sealed unsafe partial class Scene
         deckPitch=.77+.165*si+.038*Math.Cos(a);
         deckSway=6.6*Math.Sin(a)+sr*4;
         deckWave=3.8*Math.Sin(a+1.44);
-        lamp=Cx+Math.Cos(deckPhase*3+1.66)*145*cr;
+        // The approaching knot in Disk() and its reflection share a position,
+        // including the perspective shift as the disk is turned edge-on.
+        XY keyLight=Project(3.38,-3*deckPhase,0);
+        lamp=Cx+(keyLight.X-Cx)*(1.51*Radius/ViewRadius);
     }
 
     // Perspective divide of a bowed keyboard, including a camera-dependent rake.
@@ -75,7 +78,8 @@ internal sealed unsafe partial class Scene
             double x=k.X+k.W*.5,y=k.Y+k.H*.5;
             double r=Math.Abs(x-lamp);
             double h=1.12*Math.Cos(deckPhase*6+x*.021+y*.012);
-            double energy=.14+.65*Math.Max(0,1-r/67);
+            double band=Math.Max(0,1-r/69);
+            double energy=.12+.73*band+.22*band*Math.Cos((y-317)*.057+deckPhase*6);
             double sample=now-impulseTime-Math.Abs(x-impulseX)*1.05-(y-312)*1.38;
             if(sample>=0 && sample<=770)
             {
@@ -121,16 +125,7 @@ internal sealed unsafe partial class Scene
         if(Active || heat>.0001){UpdateSpeed(now,false);Relax(now);}
         Springs(now);
         Tide(dst,now);
-        // The thin return light belongs to the chassis; it never tints the desktop.
-        for(int i=0;i<=114;i++)
-        {
-            double x=93+i*2.88;
-            XY p=Bed(x,423,now,0);
-            double d=(x-lamp)/66;
-            double e=(.10+.38/(1+d*d)+.075*heat)*Math.Sin(Math.PI*i/114);
-            Glow(dst,p.X,p.Y+1.5,12,e*.53,Cool);
-            Glow(dst,p.X,p.Y,3.3,e,Pearl);
-        }
+        Rail(dst,now,true);
         fixed(uint* src=hollow)
         {
             var m=new Material {Tex=src+BoardTop*Width,W=Width,H=Height-BoardTop,Alpha=256};
@@ -154,14 +149,48 @@ internal sealed unsafe partial class Scene
             }
         }
         for(int i=0;i<keys.Count;i++) DrawSwitch(dst,i,now);
-        // A reflected strip sweeps across the lower lip of the case.
-        for(int i=0;i<=166;i++)
+        Rail(dst,now,false);
+    }
+
+    // Integrate one short light profile per display column. The reflection is
+    // strongest under the current orbital highlight and at a returning caustic.
+    void Rail(uint* dst,double now,bool rear)
+    {
+        int length=rear?15:9;
+        double start=rear?96:97,level=rear?309.6:423.2;
+        XY prev=Bed(start,level,now,0);
+        for(int i=1;i<=108;i++)
         {
-            XY p=Bed(99+i*1.91,424,now,0);
-            double d=(p.X-lamp)/75;
-            double fall=Ease(i/17.0)*Ease((166-i)/17.0);
-            Glow(dst,p.X,p.Y-1,3,.37*fall/(1+d*d),Cool);
-            Glow(dst,p.X,p.Y-1,1.56,fall*(.17+.57/(1+d*d)),Pearl);
+            double sourceX=start+3*i;
+            XY p=Bed(sourceX,level,now,0);
+            double f=Ease(i*.13)*Ease((109-i)*.13);
+            double x=(sourceX-lamp)/62;
+            double q=(sourceX+lamp-2*Cx)/47;
+            double focus=1/(1+x*x);
+            double a=rear?.37+.58*focus+.19*heat:.25+.57*focus+.095*heat;
+            double reflection=Ease((.52-(sourceX-Cx)*cr/339));
+            uint gasColor=Mix(Warm,Cool,(uint)(256*reflection));
+            double intensity=Math.Min(1.0,f*(a+.13/(1+q*q)));
+            uint spec=Mix(gasColor,Pearl,155);
+            double slope=(p.Y-prev.Y)/Math.Max(.01,p.X-prev.X);
+            int limit=Math.Min(Width,(int)Math.Ceiling(p.X));
+            for(int j=Math.Max(0,(int)Math.Ceiling(prev.X));j<limit;j++)
+            {
+                double cy=prev.Y+(j-prev.X)*slope;
+                int y0=Math.Max(0,(int)cy-(rear?length:3));
+                int y1=Math.Min(Height,(int)cy+(rear?5:length));
+                for(int y=y0;y<y1;y++)
+                {
+                    double dy=y+.5-cy,d2=dy*dy;
+                    double feather=1-d2/(length*length);
+                    double glow=intensity*(rear?.33:.20)*feather*feather;
+                    double line=.87*intensity/(1+1.85*d2);
+                    int pixel=y*Width+j;
+                    dst[pixel]=Over(dst[pixel],Scale(gasColor,(uint)(256*glow)));
+                    if(d2<12) dst[pixel]=Over(dst[pixel],Scale(spec,(uint)(256*line)));
+                }
+            }
+            prev=p;
         }
     }
 
@@ -190,7 +219,8 @@ internal sealed unsafe partial class Scene
         fixed(uint* src=k.Pixels)
         {
             var m=new Material {Tex=src,W=k.W,H=k.H,Alpha=(uint)(pop*256),
-                Light=(uint)Math.Min(106,41*e+Math.Max(0,lift)*3),Tint=Mix(Cool,Pearl,127)};
+                Light=(uint)Math.Min(132,58*e+Math.Max(0,lift)*3),
+                Tint=Mix(Mix(Warm,Cool,(uint)(256*Ease(.52-(x-Cx)*cr/339))),Pearl,94)};
             Triangle(dst,ref m,a,b,c);
             Triangle(dst,ref m,b,d,c);
         }
@@ -212,22 +242,6 @@ internal sealed unsafe partial class Scene
     void Tide(uint* dst,double now)
     {
         double a=deckPhase*6,energy=Math.Min(1,heat);
-        XY prev=new XY();
-        for(int i=0;i<=180;i++)
-        {
-            double x=98+i*1.78;
-            XY p=Bed(x,309.8,now,0);
-            double q=(x-lamp)/58;
-            double intensity=(.24+.67/(1+q*q)+.13*energy)*Ease(i/10.0)*Ease((180-i)/10.0);
-            uint tint=Mix(Cool,Pearl,(uint)(152*intensity));
-            if(i!=0) Filament(dst,prev,p,tint,intensity*.62,.87);
-            if(i%3==0)
-            {
-                Glow(dst,p.X,p.Y-1.4,13,.22*intensity,Cool);
-                Glow(dst,p.X,p.Y,5,.41*intensity,Pearl);
-            }
-            prev=p;
-        }
         for(int i=0;i<34;i++)
         {
             double u=(i*.61803398875+a/Tau*(2+i%3));
@@ -257,7 +271,11 @@ internal sealed unsafe partial class Scene
         uint primary=Mix(Cool,Pearl,54);
         foreach(var k in keys)
         {
-            if(!k.Accent)continue;
+            if(!k.Accent){
+                for(int j=0;j<k.Pixels.Length;j++)
+                    k.Refracted[j]=Illuminate(k.Pixels[j],j/k.W,k.H,164);
+                continue;
+            }
             for(int i=0;i<k.Pixels.Length;i++)
             {
                 uint p=k.Albedo[i];

@@ -19,7 +19,14 @@ internal sealed unsafe partial class Scene
     readonly PathImage[] paths=new PathImage[TrackCount*2];
     readonly uint[][] emission=new uint[4][];
 
-    int arcPalette=-1;
+    int arcPalette=-1,arcBudget;
+    // Rebuild a bounded number of coverage tables per presentation. A view
+    // change can invalidate every lane at once while hundreds of keys are aloft.
+    // Keeping a continuous projected stroke avoids delaying any other cap.
+    void BeginArcs()
+    {
+        arcBudget=Draft?0:Refining?1:3;
+    }
     void InvalidateArcs()
     {
         foreach(var p in paths) if(p!=null) p.Row[0]=-1;
@@ -102,22 +109,45 @@ internal sealed unsafe partial class Scene
             }
             return path;
     }
+    void Stroke(uint* dst,XY a,XY b,uint tint,double power)
+    {
+        if(power<.012)return;
+        double x=b.X-a.X,y=b.Y-a.Y;
+        int count=1+(int)(Math.Sqrt(x*x+y*y)*.58);
+        for(int k=0;k<count;k++)
+        {
+            double t=(double)k/count;
+            Glow(dst,a.X+t*x,a.Y+t*y,2.4,power,tint);
+        }
+    }
     void Arc(uint* dst,ref Flight f,double q,double span,double power,bool secondary)
     {
-        if(Draft)
+        int indexPath=f.Lane/(321*5)*2+(secondary?1:0);
+        var ready=paths[indexPath];
+        bool cold=ready==null || ready.Row[0]!=0;
+        if(Draft || cold && arcBudget==0)
         {
             int layer=secondary?2:0;
+            uint tint=f.Key.Accent?Warm:Cool;
             XY prev=Image(f.Lane,q-.53*span,layer);
-            for(int n=1;n<=12;n++)
+            int steps=flights.Count>68?9:18;
+            double width=secondary?.80:flights.Count>36?.96:1.28;
+            for(int n=1;n<=steps;n++)
             {
-                double u=n/12.0,t=q+(u-.53)*span;
+                double u=n/(double)steps,t=q+(u-.53)*span;
                 XY next=Image(f.Lane,t,layer);
-                if(t>=0 && t<=1) Filament(dst,prev,next,Cool,.45*power*Math.Sin(Math.PI*u),.85);
+                if(t>=0 && t<=1)
+                {
+                    double strength=.47*power*Math.Sin(Math.PI*u);
+                    if(flights.Count>68) Stroke(dst,prev,next,tint,strength);
+                    else Filament(dst,prev,next,tint,strength,width);
+                }
                 prev=next;
             }
             return;
         }
-        var path=PreparePath(f.Lane/(321*5)*2+(secondary?1:0));
+        if(cold) arcBudget--;
+        var path=cold?PreparePath(indexPath):ready;
         double start=q-span*.53;
         int begin=Math.Max(0,(int)(start*256)),last=Math.Min(256,(int)((start+span)*256)+1);
         if(last<=begin || power<.003) return;

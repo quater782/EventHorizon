@@ -125,7 +125,10 @@ internal sealed unsafe partial class Scene
     {
         int slot=(int)x;
         double v=(y-366)/63;
-        double flex=heat*strain[slot]/(.48+.52*strain[slot])*(escaping?1-Ease((t-.04)/.62):1);
+        // One stroke already bends the plate. At high rates the single impulse
+        // yields to the stronger sustained field, without clipping its crest.
+        double forceLevel=heat+.18*Math.Max(0,1-heat);
+        double flex=forceLevel*strain[slot]/(.48+.52*strain[slot])*(escaping?1-Ease((t-.04)/.62):1);
         double d=v-row[slot];
         return new XY(x-12*(x-Cx)/174*flex*(1-.31*v),
                       y-flex*(52-5*v-6*d*d));

@@ -37,6 +37,19 @@ static BOOL saveFrame(NSString *file) {
     return ok;
 }
 
+// Only use tight scheduling for the visible 30 Hz compositor. Background
+// visibility checks can be coalesced. No busy-waiting or high-power assertion.
+static dispatch_source_t ticker(double seconds,dispatch_queue_t queue,dispatch_block_t draw) {
+    BOOL live=seconds<=1./30;
+    uint64_t dt=(uint64_t)llround(seconds*NSEC_PER_SEC);
+    dispatch_source_t timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,
+        live?DISPATCH_TIMER_STRICT:0,queue);
+    dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,dt),dt,
+        live?700000:dt/10);
+    dispatch_source_set_event_handler(timer,draw);
+    dispatch_resume(timer);
+    return timer;
+}
 static int compareMs(const void *a,const void *b){
     double x=*(const double*)a,y=*(const double*)b;
     return (x>y)-(x<y);
@@ -44,7 +57,7 @@ static int compareMs(const void *a,const void *b){
 static int bench(void) {
     if(!eh_init(1)) return 2;
     eh_options(2,0,0,0);
-    int pattern[]={0,40,14,6,18,123,76,83,49,36,38,31};
+    static const int pattern[]={0,40,14,6,18,123,76,83,49,36,38,31};
     double total=0, first=0, costs[301];
     for(int i=0;i<301;i++) {
         double t=i*(1000.0/30),a=now();
@@ -68,21 +81,29 @@ static int bench(void) {
     if(eh_count(0)!=240 || eh_count(1)!=240 || eh_count(2)!=240) return 4;
     // A paced run in addition to the accelerated timeline. Measure the
     // renderer, not the desktop or display server. Keep this out of production.
-    double tick[241],cpu=clock()/(double)CLOCKS_PER_SEC,begin=now();
-    double firstDraw[42];
-    for(int n=0;n<=240;n++){
-        double due=begin+n*(1000./30),ms=due-now();
-        if(ms>0) [NSThread sleepForTimeInterval:ms*.001];
-        double frame=now();
+    static double tick[241],firstDraw[42];
+    __block int frames=0;
+    double cpu=clock()/(double)CLOCKS_PER_SEC,begin=now();
+    dispatch_queue_t queue=dispatch_queue_create("EventHorizon.test",DISPATCH_QUEUE_SERIAL);
+    dispatch_semaphore_t done=dispatch_semaphore_create(0);
+    dispatch_source_t clockSource=ticker(1./30,queue,^{
+        if(frames>=241)return;
+        int n=frames++;
+        double frame=now(),at=frame-begin+11000;
         BOOL make=n<210 && n%5==0;
         if(make){
             int key=pattern[(n/5)%12];
-            eh_key(key,0,frame+11000);eh_key(key,1,frame+11000);
+            eh_key(key,0,at);eh_key(key,1,at);
         }
-        eh_frame(pixels,frame+11000,-1,-1,0,0);
+        eh_frame(pixels,at,-1,-1,0,0);
         tick[n]=now();
         if(make) firstDraw[n/5]=tick[n]-frame;
-    }
+        if(n==240)dispatch_semaphore_signal(done);
+    });
+    long timeout=dispatch_semaphore_wait(done,dispatch_time(DISPATCH_TIME_NOW,25*NSEC_PER_SEC));
+    dispatch_source_cancel(clockSource);
+    dispatch_sync(queue,^{});
+    if(timeout || frames!=241)return 13;
     double elapsed=tick[240]-begin;
     double impact=(clock()/(double)CLOCKS_PER_SEC-cpu)/(.001*elapsed);
     struct rusage usage;
@@ -99,19 +120,19 @@ static int bench(void) {
     for(int i=0;i<60;i++) {
         double a=now();
         eh_view(4+i,2*i-50,1,i==59?2:1);
-        eh_frame(pixels,11000+i*33,-1,-1,0,0);
+        eh_frame(pixels,26000+i*33,-1,-1,0,0);
         worst=fmax(worst,now()-a);
     }
-    for(int i=0;i<22;i++) eh_frame(pixels,13000+i*33,-1,-1,0,0);
+    for(int i=0;i<22;i++) eh_frame(pixels,28000+i*33,-1,-1,0,0);
     if(!saveFrame(@"orbit.png") || !eh_surface(258,152,0)) return 6;
     uint32_t *test=malloc(256*144*4);
     for(int k=0;k<256*144;k++) test[k]=(k%16<8)?0xff204076:0xffbb8b33;
     eh_patch(test,256,144,256);free(test);
-    eh_tap(263,125,14000);
-    eh_frame(pixels,14300,-1,-1,0,0);
+    eh_tap(263,125,29000);
+    eh_frame(pixels,29300,-1,-1,0,0);
     if(!saveFrame(@"lens.png")) return 7;
     eh_patch(NULL,0,0,0);
-    eh_frame(pixels,14333,-1,-1,.51,1);
+    eh_frame(pixels,29333,-1,-1,.51,1);
     if(!saveFrame(@"eject.png"))return 7;
     if(eh_audio(0,NULL,0)!=0) return 8;
     for(int i=1;i<=4;i++){
@@ -179,7 +200,7 @@ static void playNoise(void) {
 
 @interface PetView : NSView <SCStreamOutput,SCStreamDelegate>
 @property(nonatomic,strong) NSStatusItem *status;
-@property(nonatomic,strong) NSTimer *timer;
+@property(nonatomic,strong) dispatch_source_t timer;
 @property(nonatomic,strong) SCStream *stream;
 @property(nonatomic) NSUInteger generation;
 @property(nonatomic) BOOL starting,glassError;
@@ -188,7 +209,7 @@ static void playNoise(void) {
 @property(nonatomic) double permissionCheck,phaseTime,closed,white,lastDraw,interval;
 @property(nonatomic) BOOL active,away,concealed,stowed,press,moved,turn,dirtyAngle;
 @property(nonatomic) NSPoint anchor,origin;
-- (void)refresh:(NSTimer*)timer;
+- (void)refresh:(id)timer;
 @end
 static __weak PetView *pet;
 static void requestFrame(void) {
@@ -287,13 +308,15 @@ static void requestFrame(void) {
 }
 - (void)timing:(double)dt {
     if(verify || dt==_interval)return;
-    [_timer invalidate];
+    if(_timer)dispatch_source_cancel(_timer);
     _interval=dt;
-    _timer=[NSTimer timerWithTimeInterval:dt target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
-    _timer.tolerance=dt>.10?.03:.0006;
-    [NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+    __weak PetView *weakSelf=self;
+    _timer=ticker(dt,dispatch_get_main_queue(),^{
+        PetView *view=weakSelf;
+        [view refresh:view.timer];
+    });
 }
-- (void)refresh:(NSTimer*)timer {
+- (void)refresh:(id)timer {
     double t=now();
     if(!verify && !paused && !tap && t>_permissionCheck) { _permissionCheck=t+3000;updateListening(); }
     NSPoint p=self.local;

@@ -61,8 +61,6 @@ internal sealed unsafe partial class Scene
                                 W=reader.ReadInt32(),H=reader.ReadInt32() };
                 k.Pixels=ReadPixels(reader,k.W*k.H);
                 k.Refracted=new uint[k.Pixels.Length];
-                for(int j=0;j<k.Pixels.Length;j++)
-                    k.Refracted[j]=Illuminate(k.Pixels[j],j/k.W,k.H,164);
                 uint face=k.Pixels[(k.H/3)*k.W+k.W/3];
                 k.Accent=(face>>16&255)>(face&255)+30;
                 if(k.Accent) k.Albedo=(uint[])k.Pixels.Clone();
@@ -85,8 +83,6 @@ internal sealed unsafe partial class Scene
                 var k=Map[reader.ReadInt32()];
                 k.Pixels=ReadPixels(reader,k.W*k.H);
                 if(k.Accent) k.Albedo=(uint[])k.Pixels.Clone();
-                for(int j=0;j<k.Pixels.Length;j++)
-                    k.Refracted[j]=Illuminate(k.Pixels[j],j/k.W,k.H,164);
             }
 #endif
             Camera(DefaultPitch,DefaultRoll,0);
@@ -220,6 +216,7 @@ internal sealed unsafe partial class Scene
     }
     public void Draw(uint* dst,double now,double closing=0,double white=0)
     {
+        BeginArcs();
         Polish();
         KeepProgress(now);
         fixed(uint* p=idle) Native.Copy(dst,p,Width*Height*4);

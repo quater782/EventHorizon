@@ -104,12 +104,12 @@ internal sealed unsafe partial class Scene
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    static uint Illuminate(uint color,int j,int h,uint cool)
+    uint Illuminate(uint color,int j,int h,uint cool)
     {
         if(color==0) return 0;
-        uint icy=j<=2?0xff1d6a99u:j<=4?0xff7bdeffu:j>=h-4?0xff73edffu:
-                 j>=h-7?0xff1462a6u:0xffe7fdffu;
-        if(((color>>8)&255)<95 && j<h-7) icy=0xff09223eu;
+        uint icy=j<=2?Spectra[Palette][0]:j<=4?Pearl:j>=h-4?Cool:
+                 j>=h-7?Spectra[Palette][0]:Mix(Pearl,0xffffffff,119);
+        if(((color>>8)&255)<95 && j<h-7) icy=Mix(0xff101624,Spectra[Palette][0],80);
         return Mix(color,Scale(icy,(color>>24)+1),cool);
     }
 
@@ -205,7 +205,8 @@ internal sealed unsafe partial class Scene
             double w=baseW*(1+.14*rock);
             // The skirt and the face pivot together, including the first few
             // frames when a key is still in front of its socket.
-            Tile(dst,k,p,w,k.H*(1+.12*rock),yaw,pitch,power,0);
+            double yawDeck=deckBank*(1-rise);
+            Tile(dst,k,p,w,k.H*Lerp(deckPitch,1,rise)*(1+.12*rock),yaw+yawDeck,pitch,power,.36*rock);
             return;
         }
         bool compact=flights.Count>36 && lens>=.99;
