@@ -78,12 +78,12 @@ internal sealed unsafe partial class Scene
     }
     void PaintRays(uint* dst,byte* tex,Ray* start,Ray* end)
     {
-            for(Ray* p=start;p<end;p++)
-            {
-                int row=p->UV>>17, offset=row<<9, col=(p->UV&131071);
-                int a=Sample(tex,offset,col+shiftA[row]), b=Sample(tex,offset,col+shiftB[row]);
-                dst[p->Pixel]=Mix(p->Dim,p->Bright,(uint)(a+(((b-a)*weight[row])>>8)));
-            }
+        for(Ray* p=start;p<end;p++)
+        {
+            int row=p->UV>>17, offset=row<<9, col=(p->UV&131071);
+            int a=Sample(tex,offset,col+shiftA[row]), b=Sample(tex,offset,col+shiftB[row]);
+            dst[p->Pixel]=Mix(p->Dim,p->Bright,(uint)(a+(((b-a)*weight[row])>>8)));
+        }
     }
     void Knots(uint* dst,double phase)
     {

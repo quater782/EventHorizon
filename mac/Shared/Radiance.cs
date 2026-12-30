@@ -87,7 +87,7 @@ internal sealed unsafe partial class Scene
     // event or the scene behind the pet in the detail transition.
     void Settle(uint* dst)
     {
-        if(refine>=SkyRows) {
+        if(refine==SkyRows+3) {
             if(movingGas==null)movingGas=new uint[Width*SkyRows];
             fixed(uint* p=movingGas)Native.Copy(p,dst,movingGas.Length*4);
         }else if(blendSky>0){
@@ -109,17 +109,19 @@ internal sealed unsafe partial class Scene
     void Polish()
     {
         if(refine<0) return;
+        // Decouple the address grid, multisampling, glare and resolve. A
+        // fixed number of rows used to produce spikes over the bright disk.
+        if(projectionStep!=1){Geometry();return;}
         if(refine<SkyRows)
         {
-            if(refine==30 && projectionStep!=1)Geometry();
-            TraceRows(refine,Math.Min(refine+30,SkyRows),false);
-            refine+=30;
+            refine=TraceRows(refine,SkyRows,false,Math.Abs(si)<.034?14000:23000);
             return;
         }
+        if(refine<SkyRows+3){Scatter(refine++-SkyRows);return;}
         Draft=false;
         refine=-1;
         blendSky=4;
-        ResolveSky();
+        ResolveSky(true);
     }
     void ShadeSky()
     {
@@ -139,7 +141,7 @@ internal sealed unsafe partial class Scene
         TraceRows(0,SkyRows,Draft);
         ResolveSky();
     }
-    void TraceRows(int start,int end,bool quick)
+    int TraceRows(int start,int end,bool quick,int budget=int.MaxValue)
     {
         double radius=ViewRadius,rs=radius/LightCone.Critical;
         double edge=ScreenRadius(rs*10.55);
@@ -149,37 +151,43 @@ internal sealed unsafe partial class Scene
         bool grazing=quick && Math.Abs(si)<.18;
         double belt=4+Math.Max(.034,Math.Abs(si))*edge;
         for(int y=start;y<end;y+=step)
-        for(int x=left;x<right;x+=step)
         {
-            int k=y*Width+x;
-            double dx=x+.5-Cx,dy=y+.5-Cy,d=Math.Sqrt(dx*dx+dy*dy);
-            if(d>edge)continue;
-            Light m=TracePixel(dx,dy,d,radius,rs,quick);
-            if(grazing && Math.Abs(dy*cr-dx*sr)<belt)
+            for(int x=left;x<right;x+=step)
             {
-                // A narrow projected disk can fall completely between rows.
-                // Integrate across the disk normal only in that band.
-                double z=step*.34;
-                Light a=TraceQuick(dx+z*sr,dy-z*cr,radius,rs);
-                Light c=TraceQuick(dx-z*sr,dy+z*cr,radius,rs);
-                m=Average(a,m,c);
+                int k=y*Width+x;
+                double dx=x+.5-Cx,dy=y+.5-Cy,d=Math.Sqrt(dx*dx+dy*dy);
+                if(d>edge)continue;
+                budget--;
+                Light m=TracePixel(dx,dy,d,radius,rs,quick);
+                if(grazing && Math.Abs(dy*cr-dx*sr)<belt)
+                {
+                    // A narrow projected disk can fall completely between rows.
+                    // Integrate across the disk normal only in that band.
+                    double z=step*.34;
+                    Light a=TraceQuick(dx+z*sr,dy-z*cr,radius,rs);
+                    Light c=TraceQuick(dx-z*sr,dy+z*cr,radius,rs);
+                    m=Average(a,m,c);
+                }
+                if(!quick && (m.opacity>0 || Math.Abs(d-radius)<6))
+                {
+                    budget-=4;
+                    // A rotated four-sample footprint suppresses subpixel disk banding.
+                    Light b=TraceOffset(dx+.36,dy+.12,radius,rs);
+                    Light c=TraceOffset(dx-.12,dy+.36,radius,rs);
+                    Light e=TraceOffset(dx-.36,dy-.12,radius,rs);
+                    Light f=TraceOffset(dx+.12,dy-.36,radius,rs);
+                    if(m.opacity<.005f) m.uv=b.opacity>0?b.uv:c.opacity>0?c.uv:e.opacity>0?e.uv:f.uv;
+                    m.flux=(b.flux+c.flux+e.flux+f.flux)*.25f;
+                    m.thermal=(b.thermal+c.thermal+e.thermal+f.thermal)*.25f;
+                    m.ring=(b.ring+c.ring+e.ring+f.ring)*.25f;
+                    m.opacity=(b.opacity+c.opacity+e.opacity+f.opacity)*.25f;
+                }
+                lightField[k]=m;
+                glare[k]=Math.Min(3,m.flux+m.ring);
             }
-            if(!quick && (m.opacity>0 || Math.Abs(d-radius)<6))
-            {
-                // A rotated four-sample footprint suppresses subpixel disk banding.
-                Light b=TraceOffset(dx+.36,dy+.12,radius,rs);
-                Light c=TraceOffset(dx-.12,dy+.36,radius,rs);
-                Light e=TraceOffset(dx-.36,dy-.12,radius,rs);
-                Light f=TraceOffset(dx+.12,dy-.36,radius,rs);
-                if(m.opacity<.005f) m.uv=b.opacity>0?b.uv:c.opacity>0?c.uv:e.opacity>0?e.uv:f.uv;
-                m.flux=(b.flux+c.flux+e.flux+f.flux)*.25f;
-                m.thermal=(b.thermal+c.thermal+e.thermal+f.thermal)*.25f;
-                m.ring=(b.ring+c.ring+e.ring+f.ring)*.25f;
-                m.opacity=(b.opacity+c.opacity+e.opacity+f.opacity)*.25f;
-            }
-            lightField[k]=m;
-            glare[k]=Math.Min(3,m.flux+m.ring);
+            if(budget<=0)return y+step;
         }
+        return end;
     }
     Light TraceQuick(double x,double y,double radius,double rs)
     {
@@ -217,6 +225,14 @@ internal sealed unsafe partial class Scene
             }
         }
     }
+    void Scatter(int pass)
+    {
+        int kernel=pass==0?3:12;
+        BlurLight(glare,blur,Width,SkyRows,kernel,false);
+        BlurLight(blur,glare,Width,SkyRows,kernel,true);
+        if(pass==0)
+            for(int i=0;i<glare.Length;i++)lightField[i].ring+=glare[i]*.068f;
+    }
     void ResolveSky(bool reuse=false)
     {
         int n=Width*SkyRows,step=Draft?grid:1;
@@ -226,16 +242,7 @@ internal sealed unsafe partial class Scene
         Array.Clear(foreground,0,n);
         double edge=ScreenRadius(radius*10.55/LightCone.Critical);
         if(!Draft && !reuse)
-        {
-        BlurLight(glare,blur,Width,SkyRows,3,false);
-        BlurLight(blur,glare,Width,SkyRows,3,true);
-        for(int i=0;i<n;i++) lightField[i].ring+=glare[i]*.068f;
-        for(int pass=0;pass<2;pass++)
-        {
-            BlurLight(glare,blur,Width,SkyRows,12,false);
-            BlurLight(blur,glare,Width,SkyRows,12,true);
-        }
-        }
+            for(int pass=0;pass<3;pass++)Scatter(pass);
         rayCount=0;
         for(int y=0;y<SkyRows;y+=step)
         for(int x=0;x<Width;x+=step)

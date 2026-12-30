@@ -151,10 +151,10 @@ static int bench(void) {
     eh_drag(2,0,0,0,&elev,&tilt,&head);
     if(!underside || fabs(elev-63)>.001 || fabs(tilt-68)>.001)return 15;
     eh_view(15,-12,0,1,3);
-    for(int j=0;j<40;j++)eh_frame(pixels,34133+j*1000./30,-1,-1,0,0);
+    for(int j=0;j<64;j++)eh_frame(pixels,34133+j*1000./30,-1,-1,0,0);
     printf("full screen-space turn with 144 moving synthetic backgrounds, continuous preset and opaque centre OK\n");
     eh_patch(NULL,0,0,0);
-    eh_frame(pixels,35500,-1,-1,.51,1);
+    eh_frame(pixels,36300,-1,-1,.51,1);
     if(!saveFrame(@"eject.png"))return 7;
     if(eh_audio(0,NULL,0)!=0) return 8;
     for(int i=1;i<=4;i++){
