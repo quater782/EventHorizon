@@ -140,10 +140,10 @@ internal sealed unsafe partial class Scene
                 {
                     if(major)
                     {
-                        Glow(dst,x,y,8.5,.22*alpha,Cool);
-                        Glow(dst,x,y,4.5,.42*alpha,Pearl);
+                        Glow(dst,x,y,4.7,.14*alpha,Cool);
+                        Glow(dst,x,y,2.7,.29*alpha,Pearl);
                     }
-                    Glow(dst,x,y,major?2.35:1.63,alpha,0xfffff8df);
+                    Glow(dst,x,y,major?1.42:1.14,.80*alpha,0xfffff8df);
                 }
                 else
                 {
@@ -157,8 +157,8 @@ internal sealed unsafe partial class Scene
                     {
                         double q=(double)k/steps;
                         XY ray=InterpolateRay(px-Cx,py-Cy,x-Cx,y-Cy,q);
-                        Glow(dst,Cx+ray.X,Cy+ray.Y,major?1.92:1.52,
-                             alpha*trail*trail*Math.Min(.90,1.5*len/steps),Pearl);
+                        Glow(dst,Cx+ray.X,Cy+ray.Y,major?1.38:1.13,
+                             alpha*trail*trail*Math.Min(.68,1.5*len/steps),Pearl);
                     }
                 }
                 px=x;py=y;

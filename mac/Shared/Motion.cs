@@ -439,7 +439,7 @@ internal sealed unsafe partial class Scene
     {
         // Only the last exterior caustic remains. Use a direction from the
         // escaping branch and let its redshift take it below visibility.
-        double pulse=Ease((q-.75)/.14)*Ease((1-q)/.115);
+        double pulse=Ease((q-.865)/.074)*Ease((1-q)/.066);
         if(pulse<=0)return;
         XY knot=Image(f.Lane,q,0);
         double x=knot.X-Cx,y=knot.Y-Cy;
@@ -449,14 +449,14 @@ internal sealed unsafe partial class Scene
         double norm=Math.Max(.001,Math.Sqrt(x*x+y*y));
         double d=ViewRadius+1.4+2.5*(1-q);
         double px=Cx+x*d/norm,py=Cy+y*d/norm;
-        Glow(dst,px,py,6.4,.27*pulse,0xffff653a);
-        Glow(dst,px,py,2.3,.83*pulse,0xffffdeb1);
+        Glow(dst,px,py,3.3,.21*pulse,0xffff653a);
+        Glow(dst,px,py,1.28,.72*pulse,0xffffdeb1);
     }
     static double TidalLength(double footprint,double q,Body body,double back)
     {
         double peak=68+20*Math.Abs(body.z)+13*back+6*Math.Abs(body.x);
         double stretched=Lerp(footprint,peak,Ease((q+.008)/.177));
-        return stretched*(1-.38*Ease((q-.49)/.41));
+        return stretched*(1-.39*Ease((q-.78)/.19));
     }
     void Advance(uint* dst,ref Flight f,double t)
     {
@@ -491,15 +491,15 @@ internal sealed unsafe partial class Scene
                     XY p=Lift(ref f,Lerp(tail,head,u)*f.Join);
                     double alpha=Ease(u)*Ease((1.40-eventTime)*2.6)*density;
                     Filament(dst,prev,p,tint,.61*alpha,.85);
-                    if((i&1)==0) Glow(dst,p.X,p.Y,5.5,.14*alpha,tint);
+                    if((i&1)==0) Glow(dst,p.X,p.Y,3.7,.11*alpha,tint);
                     prev=p;
                 }
             }
             double impact=Ease((eventTime-.80)/.24)*Ease((1.38-eventTime)/.34);
             if(impact>.001)
             {
-                Glow(dst,f.JoinX,f.JoinY,17,.48*impact*density,tint);
-                Glint(dst,new XY(f.JoinX,f.JoinY),Pearl,7,impact*density);
+                Glow(dst,f.JoinX,f.JoinY,8.5,.31*impact*density,tint);
+                Glint(dst,new XY(f.JoinX,f.JoinY),Pearl,3.65,.72*impact*density);
             }
         }
         // The outer cap is still legible. Inside the disk only its continuous
@@ -509,10 +509,16 @@ internal sealed unsafe partial class Scene
         if(light<1) KeyFace(dst,ref f,center,q,extent,lift,1-light);
         if(light>0)
         {
+            // Around conjunction the primary can cross the silhouette.
+            // Trace the thin opposite image as it grazes the outside of the
+            // photon ring. It is still masked by the same foreground rays.
+            double dx=center.X-Cx,dy=center.Y-Cy;
+            double near=Ease((ViewRadius+18-Math.Sqrt(dx*dx+dy*dy))/19)*Ease((body.r-2.2)/.9);
+            echo=Math.Max(echo,.83*near);
             if(echo>.04) Arc(dst,ref f,q,extent*1.06,echo*.91*light*power,true);
             Arc(dst,ref f,q,extent,light*power,false);
         }
-        if(q>.77 && f.Drop==0) LastLight(dst,ref f,q);
+        if(q>.865 && f.Drop==0) LastLight(dst,ref f,q);
         if(Test!=null)
         {
             f.Frames++;

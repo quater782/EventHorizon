@@ -130,6 +130,14 @@ internal sealed unsafe partial class Scene
         internal float x,y,z,r;
     }
     readonly Body[] bodies=new Body[TrackCount*321];
+    static Body OrbitBody(double x,double y,double z,float r,double settle,int side)
+    {
+        // Keep the entry bank. By the first full revolution the luminous
+        // material has settled into the atmosphere on that side of the disk.
+        double height=Lerp(z,side*.083+.177*z,settle);
+        double scale=Math.Sqrt((1-height*height)/Math.Max(.00001,x*x+y*y));
+        return new Body{x=(float)(x*scale),y=(float)(y*scale),z=(float)height,r=r};
+    }
     void BindPaths(float[] world)
     {
         // A bank to either side of the local horizontal shares the entry
@@ -143,9 +151,9 @@ internal sealed unsafe partial class Scene
                 double angle=world[i*3+1],lat=world[i*3+2],s=Math.Cos(lat);
                 double x=s*Math.Cos(angle),y=s*Math.Sin(angle),z=Math.Sin(lat);
                 double d=2*(x*nx+y*ny+z*nz);
-                bodies[i]=new Body{x=(float)x,y=(float)y,z=(float)z,r=world[i*3]};
-                bodies[i+EntryCount*321]=new Body{x=(float)(x-nx*d),y=(float)(y-ny*d),
-                    z=(float)(z-nz*d),r=world[i*3]};
+                double settle=Ease((i-start-32-64)/60.0);
+                bodies[i]=OrbitBody(x,y,z,world[i*3],settle,1);
+                bodies[i+EntryCount*321]=OrbitBody(x-nx*d,y-ny*d,z-nz*d,world[i*3],settle,-1);
             }
         }
     }

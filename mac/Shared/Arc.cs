@@ -26,19 +26,28 @@ internal sealed unsafe partial class Scene
             {
                 double t=x/(RibbonW-1.0),s=2.0*y/(RibbonH-1)-1;
                 double envelope=Math.Sin(Math.PI*t);
-                double head=Math.Exp(-90*(t-.68)*(t-.68));
-                double width=(.12+.19*t+.17*head)*envelope*(dense?.59:1);
+                double head=Math.Exp(-272*(t-.73)*(t-.73));
+                double width=(.08+.123*t+.052*head)*envelope*(dense?.75:1);
                 double d=s/(.018+width);
-                double beam=Ease((1.02-Math.Abs(d))/.59);
+                double beam=Ease((1.08-Math.Abs(d))/.59);
                 double edgeLight=Math.Exp(-14*(d+.51)*(d+.51));
-                double fine=Math.Exp(-26*(d-.70)*(d-.70));
+                double fine=Math.Exp(-15*(d-.68)*(d-.68));
                 double shade=Ease((1.6-Math.Abs(d))/.83);
-                double glow=Math.Exp(-6*s*s)*envelope;
-                double alpha=Ease(t/.23)*Ease((1-t)/.15)*(.88*shade+.18*beam+.13*glow+.14*head*glow);
+                double glow=Math.Exp(-12*s*s)*envelope;
+                double alpha=Ease(t/.23)*Ease((1-t)/.15)*(.88*shade+.18*beam+.083*glow+.07*head*glow);
                 uint color=Mix(ink,edge,(uint)(55*shade));
                 color=Mix(color,core,(uint)(256*Clamp01(.12*beam+.94*edgeLight+.68*fine)));
-                color=Mix(color,0xffffffff,(uint)(235*head*beam*beam));
+                color=Mix(color,0xffffffff,(uint)(174*head*beam*beam));
                 pixels[y*RibbonW+x]=Scale(color,(uint)(256*Math.Min(1,alpha)*(dense?.88:1)));
+            }
+            // Prefilter the narrow cross-section in texture space so a
+            // diagonal streak does not pop between isolated bright pixels.
+            uint[] row=new uint[RibbonH];
+            for(int x=0;x<RibbonW;x++){
+                for(int y=0;y<RibbonH;y++)row[y]=pixels[y*RibbonW+x];
+                for(int y=2;y<RibbonH-2;y++)
+                    pixels[y*RibbonW+x]=Mix(Mix(row[y-2],row[y+2],128),
+                        Mix(Mix(row[y-1],row[y+1],128),row[y],161),210);
             }
         }
     }
@@ -51,10 +60,13 @@ internal sealed unsafe partial class Scene
         // no longer makes a single key cover the whole Einstein ring.
         double c=AtLength(lane,layer,q);
         double length=extent*(secondary?.73:1);
-        double low=Math.Max(AtLength(lane,layer,Math.Max(0,q-.22)),c-.57*length);
-        double high=Math.Min(AtLength(lane,layer,Math.Min(1,q+.20)),c+.43*length);
+        // The projected speed vanishes at a tangent. Shorten the emitting
+        // segment there instead of folding a long, sharp V over the tip.
+        double winding=secondary?0:Ease((q-.20)/.13);
+        double low=Math.Max(AtLength(lane,layer,Math.Max(0,q-Lerp(.22,.027,winding))),c-.67*length);
+        double high=Math.Min(AtLength(lane,layer,Math.Min(1,q+Lerp(.20,.014,winding))),c+.33*length);
         if(high-low<.74)return;
-        int n=Math.Max(4,(int)Math.Ceiling((high-low)/(dense?5.3:3.25)));
+        int n=Math.Max(4,(int)Math.Ceiling((high-low)/(dense?5.3:2.85)));
         // One extra sample on either side gives the correct end tangents.
         XY* points=stackalloc XY[64];
         double* param=stackalloc double[64];
@@ -81,15 +93,15 @@ internal sealed unsafe partial class Scene
                 if(shrink>0)p=Contract(p,f.Drop);
                 Body body=BodyAt(lane,t);
                 double depth=Depth(lane,t);
-                double width=(secondary?5.3:9.4)*(.78+.26*Ease((body.r-1)/5)+.17*depth+.13*Math.Abs(body.z));
+                double width=(secondary?4.6:7.2)*(.78+.26*Ease((body.r-1)/5)+.17*depth+.13*Math.Abs(body.z));
                 if(ViewSize<=50)width*=1.18;
-                double k=width/Math.Max(.01,norm);
+                double k=width/Math.Max((high-low)*1.22/n,norm);
                 double x=ty*k,y=-tx*k;
                 double u=i*(RibbonW-1.001)/n;
                 Vertex va=new Vertex(p.X+x,p.Y+y,u,0);
                 Vertex vb=new Vertex(p.X-x,p.Y-y,u,RibbonH-1.001);
                 if(i!=0 && norm>.01){
-                    m.Behind=(uint)(secondary?164:156*Obscured(body,depth));
+                    m.Behind=(uint)(secondary?138:98*Obscured(body,depth));
                     Triangle(dst,ref m,pa,pb,va);
                     Triangle(dst,ref m,pb,vb,va);
                 }

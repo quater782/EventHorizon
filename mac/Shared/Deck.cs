@@ -264,9 +264,9 @@ internal sealed unsafe partial class Scene
             {
                 XY old=Bow(origin,hit,Math.Max(0,q-.041),bend,6);
                 Filament(dst,old,p,Cool,f,.63);
-                Glow(dst,p.X,p.Y,4.8,.35*f,Cool);
+                Glow(dst,p.X,p.Y,3.1,.20*f,Cool);
             }
-            Glow(dst,p.X,p.Y,i%5==0?2.3:1.65,1.6*f,Pearl);
+            Glow(dst,p.X,p.Y,i%5==0?1.48:1.16,1.24*f,Pearl);
         }
     }
     void Illumination()

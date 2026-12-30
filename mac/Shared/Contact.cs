@@ -4,7 +4,7 @@ internal sealed unsafe partial class Scene
 {
     struct Spark
     {
-        internal double Start, Phase, X, Y, Distance;
+        internal double Start, Last, Age, Turns, Phase, X, Y, Distance, Side, Bank, Heading;
         internal bool Fired,Pair;
     }
     readonly Spark[] sparks=new Spark[5];
@@ -24,8 +24,9 @@ internal sealed unsafe partial class Scene
         double az=Math.Atan2((dy*cr-dx*sr)/(Math.Abs(si)>.025?si:si<0?-.025:.025),dx*cr+dy*sr)-Bearing*Rad;
         chain=now-cadence<610?chain+1:1;
         cadence=now;
-        sparks[sparkIndex]=new Spark{Start=now,Phase=az,Fired=true,Pair=chain%3==0,
-            X=x,Y=y,Distance=Math.Min(9.25,Math.Max(4.5,Math.Sqrt(dx*dx+dy*dy)*LightCone.Critical/ViewRadius+.9))};
+        sparks[sparkIndex]=new Spark{Start=now,Last=now,Phase=az,Fired=true,Pair=chain%3==0,
+            Side=ci*cr<0?-1:1,Bank=.78*Ease((.43-Math.Abs(si))/.34),Heading=Bearing*Rad,
+            X=x,Y=y,Distance=Math.Min(8.85,5.92+.32*Math.Sqrt(dx*dx+dy*dy)*LightCone.Critical/ViewRadius)};
         sparkIndex=(sparkIndex+1)%sparks.Length;
         shining=true;
     }
@@ -64,10 +65,97 @@ internal sealed unsafe partial class Scene
                 if(i<0 || i>=Width-1 || j<start-1 || j>end)continue;
                 uint* sample=src+j*Width+i;
                 uint a=(uint)(256*(u-i)),b=(uint)(256*(v-j));
-                dst[y*Width+x]=Mix(Mix(sample[0],sample[1],a),Mix(sample[Width],sample[Width+1],a),b);
+                dst[y*Width+x]=Bilinear(sample,Width,a,b);
             }
         }
         if(HasBackdrop)Array.Clear(portal,first,last-first);
+    }
+    // The streak starts on the clicked ray, winds around the photosphere
+    // and only then plunges. The optical clock also drives the key flights.
+    const double SparkPeriod=3520;
+    static double SparkTurns(double t){return t*(2.51+.62*t);}
+    static double SparkRadius(double outer,double t)
+    {
+        double r=Lerp(outer,3.65,t*(.63+.37*t));
+        return Lerp(r,1,Ease((t-.79)/.21));
+    }
+    XY SparkImage(double r,double phi,double side,int image)
+    {
+        // Keep a small height above the emitting plane. Even in exact
+        // profile the far side then sweeps around the lensed upper arc.
+        double a=phi+Bearing*Rad;
+        double z=side*(.083+.017*Math.Cos(2*phi));
+        double plane=Math.Sqrt(1-z*z);
+        double x=plane*Math.Cos(a),y=plane*Math.Sin(a);
+        double v=si*y-ci*z,depth=ci*y+si*z;
+        double norm=Math.Max(.000001,Math.Sqrt(x*x+v*v));
+        double psi=Azimuth(norm,depth)*(256/Math.PI);
+        double row=Math.Max(0,Math.Min(71.999,(r-1)*8));
+        int j=(int)row;
+        if(image!=0)psi=512-psi;
+        double impact=Lerp(LightCone.Project(psi,j),LightCone.Project(psi,j+1),row-j);
+        double d=ScreenRadius(impact*ViewRadius/LightCone.Critical)/norm;
+        if(image!=0)d=-d;
+        return new XY(Cx+d*(cr*x-sr*v),Cy+d*(sr*x+cr*v));
+    }
+    void SparkLine(uint* dst,XY a,XY b,uint color,double strength)
+    {
+        double x=a.X-Cx,y=a.Y-Cy,u=b.X-Cx,v=b.Y-Cy;
+        double dx=x-u,dy=y-v,d=Math.Sqrt(dx*dx+dy*dy);
+        if(strength<.008 || d<.015)return;
+        // Weight by length. Near a tangent many samples land in the same
+        // pixel. They must not accumulate into a large white dot there.
+        int steps=Math.Min(300,1+(int)(1.56*d));
+        double energy=strength*d/steps;
+        for(int i=0;i<steps;i++){
+            XY k=InterpolateRay(x,y,u,v,(i+.5)/steps);
+            Glow(dst,Cx+k.X,Cy+k.Y,2.23,.37*energy,0xff121421);
+            Glow(dst,Cx+k.X,Cy+k.Y,3.20,.11*energy,color);
+            Glow(dst,Cx+k.X,Cy+k.Y,1.18,.97*energy,color);
+        }
+    }
+    static double SparkPhase(ref Spark s,double phase,double turns)
+    {
+        // At grazing incidence a few degrees of far-side motion map
+        // across a broad arc. Reserve part of each lap for that passage.
+        // The orbital axis is set at launch and stays fixed in space.
+        double phi=phase-Tau*turns;
+        return phi-s.Bank*Math.Cos(phi+s.Heading);
+    }
+    void SparkTip(uint* dst,XY tip,double fade,uint tint)
+    {
+        Glow(dst,tip.X,tip.Y,2.25,.74*fade,0xff121421);
+        Glow(dst,tip.X,tip.Y,3.45,.25*fade,tint);
+        Glow(dst,tip.X,tip.Y,1.59,fade,0xfffff8ea);
+    }
+    void SparkTrail(uint* dst,ref Spark s,double t,int star)
+    {
+        uint tint=star==1?Warm:Cool;
+        double head=s.Phase+star*Math.PI;
+        double fade=Ease((1-t)/.135);
+        XY tip=new XY(),prev=new XY(),other=new XY();
+        double length=0;
+        for(int k=0;k<48;k++){
+            double a=Math.Max(0,t-k*.00136);
+            double trail=Rate==0?0:SparkTurns(t)-SparkTurns(a);
+            double phi=SparkPhase(ref s,head,s.Turns-trail);
+            double r=SparkRadius(s.Distance,a);
+            XY spot=SparkImage(r,phi,s.Side,0);
+            XY at=Tween(new XY(s.X,s.Y),spot,Ease(a/.07));
+            XY echo=SparkImage(r,phi,s.Side,1);
+            if(k==0)tip=at;
+            else{
+                double x=prev.X-at.X,y=prev.Y-at.Y;
+                length+=Math.Sqrt(x*x+y*y);
+                if(length>112)break;
+                double power=fade*Ease(1-k/48.0)*Ease(1-length/112);
+                SparkLine(dst,prev,at,tint,.84*power);
+                SparkLine(dst,other,echo,tint,.27*power*Ease(a/.09));
+            }
+            prev=at;other=echo;
+            if(a==0)break;
+        }
+        SparkTip(dst,tip,fade,tint);
     }
     void ContactLight(uint* dst,double now)
     {
@@ -78,9 +166,15 @@ internal sealed unsafe partial class Scene
             if(!sparks[i].Fired) continue;
             Spark s=sparks[i];
             double t=(now-s.Start)/1940;
-            if(t>=1){sparks[i].Fired=false;continue;}
+            if(now>=s.Last){
+                double speed=Rate==0?1:Rates[Rate]/Rates[2];
+                double age=s.Age+speed*(now-s.Last)/SparkPeriod;
+                if(Rate!=0)s.Turns+=SparkTurns(age)-SparkTurns(s.Age);
+                s.Age=age;s.Last=now;sparks[i]=s;
+            }
+            if(s.Age>=1){sparks[i].Fired=false;continue;}
             shining=true;
-            if(t<0) continue;
+            if(t<0)continue;
             double ring=ViewRadius*(1+.96*Ease(t*2.9));
             double strength=Ease(1-2.3*t);
             if(strength>.01)
@@ -93,33 +187,8 @@ internal sealed unsafe partial class Scene
                 }
             }
             int count=s.Pair?2:1;
-            for(int star=0;star<count;star++)
-            {
-                uint tint=star==1?Warm:Cool;
-                double head=s.Phase+star*Math.PI;
-                XY previous=new XY(),tip=new XY();
-                for(int k=0;k<28;k++)
-                {
-                    double a=Math.Max(0,t-k*.0046);
-                    double r=RadiusAt(s.Distance,a);
-                    double phi=head-7.8*a-4*a*a;
-                    XY spot=Project(r,phi,0);
-                    XY where=Tween(new XY(s.X,s.Y),spot,Ease(a/.19));
-                    if(k==0) tip=where;
-                    double power=Ease((1-t)/.22)*Ease((28-k)/28.0);
-                    if(k>0) Filament(dst,previous,where,tint,power*.82,1.1);
-                    if(Math.Sin(phi)<0)
-                    {
-                        XY secondary=Project(r,phi,2);
-                        Glow(dst,secondary.X,secondary.Y,2.6,power*.35*Ease(a/.23),tint);
-                    }
-                    previous=where;
-                }
-                double v=Ease((1-t)/.17);
-                Glow(dst,tip.X,tip.Y,13,.45*v,tint);
-                Glint(dst,tip,tint,8,v);
-            }
-            if(s.Pair)
+            for(int star=0;star<count;star++)SparkTrail(dst,ref s,s.Age,star);
+            if(s.Pair && t<1)
             {
                 // Two narrow, broken jets along the projected disk normal.
                 double e=Ease((t-.05)/.22)*Ease((.96-t)/.40);
