@@ -1,107 +1,182 @@
 using System;
 
-// The two image branches share one emission texture. Draw only the live
-// ribbon, in order along the orbit. Crossings can then occupy the same pixel
-// at different ages without either side erasing the other from a cached path.
+// Material is stretched along both projected images. Texture coordinates
+// follow the strip, so the hot part bends just like the thinner outer wisps.
 internal sealed unsafe partial class Scene
 {
-    const int RibbonW=128,RibbonH=80;
+    const int RibbonW=160,RibbonH=80;
     readonly uint[][] emission=new uint[4][];
     int arcPalette=-1;
+    double LightScale {get{return .46+54.0/Math.Max(20,ViewSize);}}
+    uint Tracer {get{return Palette==1?0xffff963aU:Palette==3?0xffffaa55U:0xff1ac9ffU;}}
+    static double Bell(double x){return Math.Exp(-x*x);}
     void PrepareEmission()
     {
-        if(arcPalette==Palette)return; // orientation-independent
+        if(arcPalette==Palette)return;
         arcPalette=Palette;
-        for(int style=0;style<4;style++)
-        {
-            uint[] pixels=emission[style]??(emission[style]=new uint[RibbonW*RibbonH]);
-            bool accent=(style&1)!=0;
-            uint edge=Mix(accent?Warm:Cool,Tracer,145),core=Mix(Tracer,0xffffffff,178);
-            if((style&2)!=0){edge=0xffc84632;core=0xffffad79;}
-            // Premultiplied emission only. Taper alpha into the background
-            // instead of drawing a dark outline around the fading light.
-            for(int x=0;x<RibbonW;x++)
-            for(int y=0;y<RibbonH;y++)
-            {
-                double t=x/(RibbonW-1.0),s=2.0*y/(RibbonH-1)-1;
-                double tail=Ease(t/.8)*Ease((1-t)/.105);
-                double head=Math.Exp(-305*(t-.87)*(t-.87));
-                double width=.078+.107*t+.048*head;
-                double d=(s-.025*(1-t))/width;
-                double line=Math.Exp(-1.47*d*d);
-                double warm=Math.Exp(-.31*d*d);
-                double halo=Math.Exp(-6*s*s);
-                double alpha=tail*(.69*line+.28*warm+.089*halo+.12*head*warm);
-                uint color=Mix(edge,core,(uint)(256*Clamp01(.86*line+.10*warm+.13*head)));
-                pixels[y*RibbonW+x]=Scale(color,(uint)(256*Math.Min(1,alpha)));
-            }
-            // Prefilter the narrow cross-section in texture space so a
-            // diagonal streak does not pop between isolated bright pixels.
-            uint[] row=new uint[RibbonH];
+        for(int style=0;style<4;style++){
+            bool hot=(style&2)!=0;
+            uint edge=hot?0xffff9d4bu:Tracer;
+            uint core=hot?0xffffc378u:Mix(edge,0xffffffff,151);
+            uint vapour=hot?0xffff8428u:Mix((style&1)!=0?Warm:Cool,edge,97);
+            uint[] tex=emission[style]??(emission[style]=new uint[RibbonW*RibbonH]);
             for(int x=0;x<RibbonW;x++){
-                for(int y=0;y<RibbonH;y++)row[y]=pixels[y*RibbonW+x];
-                for(int y=2;y<RibbonH-2;y++)
-                    pixels[y*RibbonW+x]=Mix(Mix(row[y-2],row[y+2],128),
-                        Mix(Mix(row[y-1],row[y+1],128),row[y],161),210);
+                double t=x/(RibbonW-1.0);
+                double body=Ease(t/.64)*Ease((1-t)/.36);
+                double tip=Bell((t-.762)/.164);
+                double tail=Ease(t/.54)*Ease((1-t)/.174);
+                double thin=.053+.095*body+.039*tip;
+                // Different transverse velocities leave two fine, diverging
+                // filaments behind a continuous, tapered leading edge.
+                double split=(1-t)*(.49+.14*Math.Sin(7*t));
+                double mid=.057*Math.Sin(t*7)*body;
+                for(int y=0;y<RibbonH;y++){
+                    double s=2.0*y/(RibbonH-1)-1-mid;
+                    double spine=Bell(s/(.051+.039*tip));
+                    double gas=Bell(s/thin);
+                    double outer=Bell((s-split)/(.041+.030*body));
+                    double inner=Bell((s+split*.76)/.056);
+                    double edgeLight=(.61*outer+.40*inner)*body;
+                    double veil=Bell(s/.42);
+                    double a=tail*(.86*gas+.44*Bell(s/(thin*1.73))+.24*veil+.21*spine)+edgeLight;
+                    double heat=spine*(.42+.59*tip)+tip*gas*.28;
+                    uint c=Mix(edge,vapour,(uint)(230*Clamp01(edgeLight+.69*(1-t)*(1-gas))));
+                    c=Mix(c,core,(uint)(256*Clamp01(heat)));
+                    tex[y*RibbonW+x]=Scale(c,(uint)(256*Clamp01(a)));
+                }
             }
         }
     }
-    void Arc(uint* dst,ref Flight f,double q,double extent,double power,bool secondary)
+
+    // In the final plunge the last visible rays crowd onto the critical
+    // curve. Collapse the entire strand to the rim, not just its centroid.
+    XY Rim(XY p,double amount,double height)
     {
-        if(power<.009)return;
-        int lane=f.Lane,layer=secondary?2:0;
-        // Use both a time window and a spatial length. A sharp lens alignment
-        // no longer makes a single key cover the whole Einstein ring.
-        double c=AtLength(lane,layer,q);
-        double crowd=Ease((f.Peak-9)/46.0);
-        double length=extent*(secondary?.71:1)*(1-.36*crowd);
-        // The projected speed vanishes at a tangent. Shorten the emitting
-        // segment there instead of folding a long, sharp V over the tip.
-        double winding=secondary?0:Ease((q-.20)/.13);
-        double low=Math.Max(AtLength(lane,layer,Math.Max(0,q-Lerp(.22,.027,winding))),c-.87*length);
-        double high=Math.Min(AtLength(lane,layer,Math.Min(1,q+Lerp(.20,.014,winding))),c+.13*length);
-        if(high-low<.74)return;
-        int n=Math.Max(4,(int)Math.Ceiling((high-low)/(2.85+1.55*crowd)));
-        // One extra sample on either side gives the correct end tangents.
-        XY* points=stackalloc XY[64];
-        double* param=stackalloc double[64];
-        n=Math.Min(60,n);
-        int cursor=-1,baseIndex=(lane/(321*5)*2+(layer>>1))*321;
-        for(int i=0;i<=n+2;i++){
-            double u=Parameter(baseIndex,low+(high-low)*(i-1)/n,ref cursor);
-            points[i]=Image(lane,u,layer);
-            param[i]=u;
+        if(amount<=0)return p;
+        double dx=p.X-Cx,dy=p.Y-Cy,d=Math.Sqrt(dx*dx+dy*dy);
+        double t=d-ViewRadius-height;
+        double r=d+amount*.5*(Math.Sqrt(t*t+64)-t);
+        double k=r/Math.Max(.00001,d);
+        return new XY(Cx+dx*k,Cy+dy*k);
+    }
+
+    XY Swallow(XY p,double q,double u)
+    {
+        // The leading end slips behind the shadow first. Outer fibres
+        // follow it on successive frames instead of blinking out together.
+        if(q<.865)return p;
+        double wind=Ease((q-.903+.038*u)/.088);
+        double crossing=Ease((q-.968+.029*u)/.039);
+        double x=p.X-Cx,y=p.Y-Cy;
+        double r=ViewRadius+4+4*(1-u)-12*crossing;
+        double k=Lerp(1,r/Math.Max(.01,Math.Sqrt(x*x+y*y)),wind);
+        return new XY(Cx+x*k,Cy+y*k);
+    }
+
+    // points run from trailing to leading end. No radial sprite is painted
+    // at the centre. Derive width and orientation from neighbouring rays.
+    void Stream(uint* dst,XY* points,int n,double width,double power,int style,double red,double behind)
+    {
+        if(power<.009 || n<2)return;
+        // A projected caustic can turn inside the width of one strip.
+        // Smooth the centreline over a small footprint, never the frame.
+        if(n>5){
+            int passes=n>18?3:1;
+            for(int pass=0;pass<passes;pass++){
+                XY prev=points[0];
+                for(int i=1;i<n;i++){
+                    XY p=points[i],next=points[i+1];
+                    points[i]=new XY(p.X+.25*(prev.X+next.X-2*p.X),p.Y+.25*(prev.Y+next.Y-2*p.Y));
+                    prev=p;
+                }
+            }
         }
-        int style=f.Accent?1:0;
-        uint red=(uint)(212*Ease((q-.735)/.204));
-        double shrink=Ease(f.Drop);
-        fixed(uint* tex=emission[style])fixed(uint* hot=emission[style|2])
-        {
-            var m=new Material{Tex=tex,Hot=hot,Red=red,W=RibbonW,H=RibbonH};
-            m.Alpha=(uint)(256*Clamp01(power*(1-.29*crowd)));
+        double* span=stackalloc double[65];
+        span[0]=0;
+        for(int i=1;i<=n;i++){
+            double x=points[i].X-points[i-1].X,y=points[i].Y-points[i-1].Y;
+            span[i]=span[i-1]+Math.Sqrt(x*x+y*y);
+        }
+        double total=span[n];
+        if(total<.65)return;
+        width*=.40+.60*LightScale;
+        width=Math.Min(width,3.1+.37*total);
+        fixed(uint* tex=emission[style])fixed(uint* hot=emission[style|2]){
+            var m=new Material{Tex=tex,Hot=hot,Red=(uint)(236*Clamp01(red)),W=RibbonW,H=RibbonH,
+                Behind=(uint)(122*behind),Alpha=(uint)(256*Clamp01(power))};
             Vertex pa=new Vertex(),pb=new Vertex();
             for(int i=0;i<=n;i++){
-                XY a=points[i],b=points[i+2],p=points[i+1];
-                double t=param[i+1];
+                int l=i==0?0:i-1,r=i==n?n:i+1;
+                XY a=points[l],b=points[r],p=points[i];
                 double tx=b.X-a.X,ty=b.Y-a.Y;
                 double norm=Math.Sqrt(tx*tx+ty*ty);
-                if(shrink>0)p=Contract(p,f.Drop);
-                Body body=BodyAt(lane,t);
-                double depth=Depth(lane,t);
-                double width=(secondary?4.6:7.2)*(.78+.26*Ease((body.r-1)/5)+.17*depth+.13*Math.Abs(body.z));
-                width*=.59+.54*LightScale;
-                double k=width/Math.Max((high-low)*1.22/n,norm);
+                double u=span[i]/total;
+                double w=width*(1.08-.25*u)*(.58+.42*Ease((1-u)/.24));
+                // Pinch the strip where a line of sight reverses direction.
+                double k=w/Math.Max(.001,Math.Max(.89*(span[r]-span[l]),norm));
                 double x=ty*k,y=-tx*k;
-                double u=i*(RibbonW-1.001)/n;
-                Vertex va=new Vertex(p.X+x,p.Y+y,u,0);
-                Vertex vb=new Vertex(p.X-x,p.Y-y,u,RibbonH-1.001);
-                if(i!=0 && norm>.01){
-                    m.Behind=(uint)(secondary?138:98*Obscured(body,depth));
+                Vertex va=new Vertex(p.X+x,p.Y+y,u*(RibbonW-1.001),0);
+                Vertex vb=new Vertex(p.X-x,p.Y-y,u*(RibbonW-1.001),RibbonH-1.001);
+                if(i!=0){
                     Triangle(dst,ref m,pa,pb,va);
                     Triangle(dst,ref m,pb,vb,va);
                 }
                 pa=va;pb=vb;
             }
         }
+    }
+    void Arc(uint* dst,ref Flight f,double q,double power,bool secondary,double offsetX=0,double offsetY=0)
+    {
+        if(power<.014)return;
+        int lane=f.Lane,layer=secondary?2:0;
+        double c=AtLength(lane,layer,q);
+        double depth=Depth(lane,q);
+        Body b=BodyAt(lane,q);
+        double near=Ease((6.6-b.r)/3.6),fall=Ease((q-.85)/.134);
+        double crowd=Ease((f.Peak-4)/30.0);
+        double length=(74+38*near+47*fall+21*Math.Abs(b.z))*(1-.46*crowd);
+        if(secondary) length*=.77;
+        // Use a finite window of orbital phase. Stretch more as material
+        // falls inward, with independent foreshortening on either branch.
+        double birth=AtLength(lane,layer,0);
+        double low=c-length*.78;
+        // Curve the still arriving end backward along the entry tangent.
+        // The pre-entry bank is unrelated to the motion of the gas.
+        double limit=AtLength(lane,layer,SampleAt(TimeAt(q)-.109));
+        low=Lerp(low,Math.Max(low,limit),Ease((c-birth)/length));
+        double high=Math.Min(AtLength(lane,layer,SampleAt(Math.Min(1,TimeAt(q)+.052))),c+length*.22);
+        if(high-low<.65)return;
+        int n=Math.Max(7,Math.Min(60,(int)Math.Ceiling((high-low)/(2.05+1.09*crowd))));
+        XY* points=stackalloc XY[61];
+        int cursor=-1,start=(lane/(321*5)*2+(layer>>1))*321;
+        double rim=secondary?1:Ease((q-.87)/.073);
+        double height=(secondary?3.4:4.8)*(.80+.20*LightScale);
+        double x=0,y=0,d=0,radial=0,omega=0;
+        if(low<birth){
+            XY origin=Image(lane,0,layer),next=Image(lane,.0078125,layer);
+            x=origin.X-Cx;y=origin.Y-Cy;d=Math.Max(1,Math.Sqrt(x*x+y*y));
+            double u=next.X-origin.X,v=next.Y-origin.Y;
+            double k=1/(d*Math.Max(.0001,Math.Sqrt(u*u+v*v)));
+            radial=(x*u+y*v)*k;
+            omega=(x*v-y*u)*k/d;
+        }
+        for(int i=0;i<=n;i++){
+            double u=(double)i/n;
+            double along=Lerp(low,high,u);
+            XY p;
+            if(along<birth){
+                double z=along-birth,a=omega*z,co=Math.Cos(a),sn=Math.Sin(a);
+                double r=1+z*radial/(1-.014*z)/d;
+                p=new XY(Cx+r*(co*x-sn*y),Cy+r*(sn*x+co*y));
+            }else p=Image(lane,Parameter(start,along,ref cursor),layer);
+            if(f.Drop>0)p=Contract(p,f.Drop);
+            p=Rim(p,rim,height);
+            p=Swallow(p,q,u);
+            points[i]=new XY(p.X+offsetX,p.Y+offsetY);
+        }
+        double width=(secondary?10.1:17.6)*(1-.18*near-.28*fall)*(1-.34*crowd);
+        width*=1+.115*depth+.18*Math.Abs(b.z);
+        double behind=secondary?.48:Obscured(b,depth)*.78;
+        Stream(dst,points,n,width,power*(1-.19*crowd),f.Accent?1:0,Ease((q-.68)/.28),behind);
     }
 }

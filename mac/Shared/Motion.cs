@@ -394,7 +394,18 @@ internal sealed unsafe partial class Scene
                 uint opacity=mat.Alpha;
                 if(mat.Behind!=0)opacity=(opacity*(65536-coverage[pos]*mat.Behind))>>16;
                 if(opacity!=256) color=Scale(color,opacity);
-                dst[pos]=mat.Hot!=null?Emit(dst[pos],color):Over(dst[pos],color);
+                // Give hot material chroma over near-white gas, but screen
+                // the transparent edges so they never leave a dark outline.
+                uint bg=dst[pos];
+                if(mat.Hot==null)dst[pos]=Over(bg,color);
+                else{
+                    uint radiance=Emit(bg,color);
+                    uint tinted=Mix(radiance,Over(bg,color),Math.Min(226u,(color>>24)*2));
+                    // Preserve the strongest emission channel even where the
+                    // counter-image crosses a filament of the opposite hue.
+                    uint channel=(radiance&255)>(radiance>>16&255)?255u:0xff0000u;
+                    dst[pos]=(tinted&~channel)|(radiance&channel);
+                }
             }
         }
     }
@@ -475,39 +486,53 @@ internal sealed unsafe partial class Scene
             }
         }
     }
-    void LastLight(uint* dst,ref Flight f,double q,double strength)
-    {
-        // Only the last exterior caustic remains. Use a direction from the
-        // escaping branch and let its redshift take it below visibility.
-        double pulse=strength*Ease((q-.92)/.046)*Ease((1-q)/.031);
-        if(pulse<=0)return;
-        XY knot=Image(f.Lane,q,0);
-        double x=knot.X-Cx,y=knot.Y-Cy;
-        if(x*x+y*y<ViewRadius*ViewRadius){
-            knot=Image(f.Lane,q,2);x=knot.X-Cx;y=knot.Y-Cy;
-        }
-        double norm=Math.Max(.001,Math.Sqrt(x*x+y*y));
-        double d=ViewRadius+1.4+2.5*(1-q);
-        double px=Cx+x*d/norm,py=Cy+y*d/norm;
-        SparkTip(dst,new XY(px,py),pulse*.88,0xffffac68);
-    }
     void ApproachLight(uint* dst,ref Flight f,XY center,double a,double light)
     {
-        double tail=Math.Max(0,a-.31);
-        double density=1-.63*Ease((flights.Count-7)/30.0);
-        uint tint=f.Accent?Warm:Cool;
-        XY prev=Lift(ref f,tail*f.Join);
-        int steps=8+(int)((a-tail)*(18+22*Math.Abs(f.ArcAngle)));
-        for(int i=1;i<=steps;i++)
-        {
-            double u=(double)i/steps;
-            XY p=Lift(ref f,Lerp(tail,a,u)*f.Join);
-            double alpha=Ease(u)*density*(1-Ease((a-.88)/.12));
-            Filament(dst,prev,p,tint,(.53+.54*light)*alpha,.85+.32*light);
-            if((i&1)==0)Glow(dst,p.X,p.Y,3.7,.13*alpha,tint);
-            prev=p;
+        // Melt the extended face into a strand on the incoming curve. Hand
+        // it to the orbit before contact, while both share the leading ray.
+        double travelled=LaunchDistance(ref f,a);
+        double remaining=f.Approach[LaunchSteps]-travelled;
+        double transfer=Ease((1-a)/.205);
+        double density=Ease((flights.Count-6)/34.0);
+        double length=Math.Min(travelled,(52+36*light)*(1-.32*density));
+        double head=Math.Min(remaining,length*.20);
+        if(transfer>.002 && length>1){
+            int n=flights.Count>64?12:24;
+            XY* points=stackalloc XY[25];
+            for(int i=0;i<=n;i++)
+                points[i]=ApproachPoint(ref f,travelled+head-length*(1.0-(double)i/n));
+            double gas=Ease((a-.13)/.54)*(.20+.80*light);
+            Stream(dst,points,n,(9+9*light)*(1-.33*density),transfer*gas,f.Accent?1:0,0,0);
         }
-        if(light>0) SparkTip(dst,center,light,tint);
+        if(transfer<.999)
+            Arc(dst,ref f,0,light*(1-transfer),false,center.X-f.JoinX,center.Y-f.JoinY);
+    }
+    // Hundreds of live paths can coexist on the slow dial. Older faint
+    // strands retain the projected tangent with just a few cross sections.
+    void FaintArc(uint* dst,ref Flight f,double q,double power,bool secondary)
+    {
+        if(power<.016)return;
+        int layer=secondary?2:0;
+        double distance=AtLength(f.Lane,layer,q);
+        int start=(f.Lane/1605*2+(layer>>1))*321,cursor=-1;
+        double extent=secondary?8:12;
+        XY a=Image(f.Lane,Parameter(start,distance-extent,ref cursor),layer);
+        XY b=Image(f.Lane,q,layer);
+        if(f.Drop>0){a=Contract(a,f.Drop);b=Contract(b,f.Drop);}
+        double rim=secondary?1:Ease((q-.89)/.06);
+        double h=2.4-4*Ease((q-.95)/.05);
+        a=Rim(a,rim,h);b=Rim(b,rim,h);
+        double dx=b.X-a.X,dy=b.Y-a.Y;
+        double length=Math.Sqrt(dx*dx+dy*dy);
+        if(length<.4)return;
+        uint color=Mix(Tracer,0xfffff6d8,99);
+        double r=(secondary?1.24:1.58)*(.67+.33*LightScale);
+        int count=Math.Max(2,(int)Math.Ceiling(.85*length));
+        double flux=power*length/count;
+        for(int i=0;i<count;i++){
+            double u=(i+.5)/count;
+            Glow(dst,a.X+dx*u,a.Y+dy*u,r,flux*u*(1-u*u),color,true);
+        }
     }
     void Advance(uint* dst,ref Flight f,double t)
     {
@@ -527,43 +552,29 @@ internal sealed unsafe partial class Scene
         {
             double depth=Depth(f.Lane,q);
             double redshift=Math.Sqrt(Math.Max(0,1-1/body.r));
-            power=Ease((1-q)/.065)*Math.Min(1,.12+1.13*redshift);
+            power=Ease((1-q)/.031)*Math.Min(1,.12+1.13*redshift);
             if(f.Drop>0)power*=1-Ease((f.Drop-.78)/.22);
             double back=Ease((.1-depth)/.96);
             double dx=center.X-Cx,dy=center.Y-Cy;
             double near=Ease((ViewRadius+18-Math.Sqrt(dx*dx+dy*dy))/19)*Ease((body.r-2.2)/.9);
-            echo=Math.Max(.83*near,(.12+.82*back+.37*Ease((q-.51)/.34))*Ease((q-.07)/.15));
-            // A slow dial can leave hundreds of emitters in flight. As
-            // older tails cool, each core keeps its exact two projected
-            // positions. The newest strikes retain their full contrast.
-            // Cooling is one-way. As a burst drains, its faint oldest
-            // particles must not all grow long tails again.
+            echo=Math.Max(near,(.08+.44*back+.32*Ease((q-.55)/.34))*Ease((q-.025)/.18));
             f.Peak=Math.Max(f.Peak,flights.Count);
             double crowded=Ease((f.Peak-12)/54.0);
             double seconds=Math.Max(0,f.LastAge*.001-f.Join);
-            double old=crowded*Ease((seconds-1.25)/3.1);
-            double detail=1-old;
-            double faint=.095+.22*Math.Min(1,64.0/Math.Max(1,f.Peak));
-            double front=1-.44*Obscured(body,depth);
-            uint tint=f.Accent?Warm:Cool;
-            if(detail>.008){
-                double extent=(38+12*back+17*Math.Abs(body.z))*(1-.39*Ease((q-.78)/.19))*(.48+.52*detail);
-                if(near>.02)GrazingImage(dst,Contract(Image(f.Lane,q,2),f.Drop),near*power*.88*detail,tint);
-                if(echo>.04)Arc(dst,ref f,q,extent*.90,echo*.65*power*detail,true);
-                Arc(dst,ref f,q,extent,power*detail,false);
+            // Under exceptionally dense input, spend the fine mesh
+            // budget on the latest keys. The projected orbit never skips.
+            double pressure=Ease((f.Peak-64)/116.0);
+            double old=crowded*Ease((seconds-Lerp(1.25,.18,pressure))/Lerp(3.1,.67,pressure));
+            double detail=power*(1-old);
+            if(detail>.009){
+                Arc(dst,ref f,q,detail*echo*(.60+.45*near),true);
+                Arc(dst,ref f,q,detail,false);
             }
-            double core=front*power*(1-Ease((q-.925)/.055));
-            if(core*detail>.004)SparkTip(dst,center,core*detail,tint);
             if(old>.001){
-                double glow=power*old*faint;
-                uint color=q<.735?Pearl:Mix(Pearl,0xffff9862,(uint)(256*Ease((q-.735)/.204)));
-                Glow(dst,center.X,center.Y,2.12*(.48+.52*LightScale),core*old*faint*1.6,color,true);
-                if(echo*glow>.012){
-                    XY p=Contract(Image(f.Lane,q,2),f.Drop);
-                    Glow(dst,p.X,p.Y,1.31,echo*glow*.59,tint,true);
-                }
+                double glow=power*old*(.17+.39*Math.Min(1,64.0/f.Peak));
+                FaintArc(dst,ref f,q,glow*echo*.68,true);
+                FaintArc(dst,ref f,q,glow,false);
             }
-            if(q>.92 && f.Drop==0)LastLight(dst,ref f,q,detail+old*faint);
         }
         if(Test!=null)
         {

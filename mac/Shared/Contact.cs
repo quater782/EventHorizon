@@ -108,108 +108,63 @@ internal sealed unsafe partial class Scene
         if(image!=0)d=-d;
         return new XY(Cx+d*(cr*x-sr*v),Cy+d*(sr*x+cr*v));
     }
-    void SparkLine(uint* dst,XY a,XY b,uint color,double strength)
+    XY SparkApproach(ref Spark s,double a,double angle,int layer)
     {
-        double x=a.X-Cx,y=a.Y-Cy,u=b.X-Cx,v=b.Y-Cy;
-        double dx=x-u,dy=y-v,d=Math.Sqrt(dx*dx+dy*dy);
-        if(strength<.008 || d<.015)return;
-        // Weight by length. Near a tangent many samples land in the same
-        // pixel. They must not accumulate into a large white dot there.
-        int steps=Math.Min(300,1+(int)(1.56*d));
-        double energy=strength*d/steps;
-        for(int i=0;i<steps;i++){
-            XY k=InterpolateRay(x,y,u,v,(i+.5)/steps);
-            Glow(dst,Cx+k.X,Cy+k.Y,4.25,.24*energy,color,true);
-            Glow(dst,Cx+k.X,Cy+k.Y,1.67*(.5+.5*LightScale),1.06*energy,color,true);
-        }
-    }
-    // Make the core survive the area filter on a small pet. Keep a
-    // different hue from the brightest part of the selected gas spectrum.
-    double LightScale {get{return .46+54.0/Math.Max(20,ViewSize);}}
-    uint Tracer {get{return Palette==1?0xffffa536u:Palette==3?0xffffaf54u:0xff38d5ffu;}}
-    void SparkTip(uint* dst,XY tip,double fade,uint tint)
-    {
-        if(fade<.006)return;
-        double crowd=Ease((flights.Count-7)/43.0);
-        double size=LightScale*(1-.20*crowd);
-        double glow=.65+.35*size;
-        double power=Math.Min(1.12,1.29*fade);
-        uint hue=Tracer;
-        // Light adds to both the underlying window and the disk. A very
-        // bright annulus can clip to white, so keep colour in the hot core.
-        Glow(dst,tip.X,tip.Y,11.4*glow,.19*power,hue,true);
-        Glow(dst,tip.X,tip.Y,7.8*glow,.33*power,tint,true);
-        double glint=power*(1-Ease((flights.Count-4)/24.0));
-        if(glint>.03)
-        {
-            for(int j=-11;j<=11;j++)
-            {
-                double a=1-Math.Abs(j)/12.0;
-                double d=j*glow;
-                Glow(dst,tip.X+d*cr,tip.Y+d*sr,1.42*glow,.78*glint*a*a,0xfffffbef,true);
-                if(j>=-7 && j<=7)
-                    Glow(dst,tip.X-d*sr,tip.Y+d*cr,1.24*glow,.50*glint*(1-Math.Abs(j)/8.0),hue,true);
-            }
-        }
-        Glow(dst,tip.X,tip.Y,5.64*size,1.33*power,hue);
-        Glow(dst,tip.X,tip.Y,3.26*size,1.78*power,0xfffffdf6,true);
-    }
-    // Direct light can be eclipsed for several seconds at a grazing
-    // angle. The unresolved secondary image spreads tangentially along
-    // the critical curve. Its centroid and direction come from that ray.
-    void GrazingImage(uint* dst,XY other,double power,uint tint)
-    {
-        if(power<.018)return;
-        double u=other.X-Cx,v=other.Y-Cy;
-        double d=Math.Sqrt(u*u+v*v);
-        if(d<.001)return;
-        u/=d;v/=d;
-        double radius=Math.Max(d,ViewRadius+1.46);
-        for(int j=-7;j<=7;j++)
-        {
-            double energy=power*(1-j*j/56.0);
-            double r=radius-.5*j*j/radius;
-            double x=Cx+r*u-j*v,y=Cy+r*v+j*u;
-            Glow(dst,x,y,2.86,.203*energy,tint,true);
-            Glow(dst,x,y,1.46,.79*energy,0xfffffaf0,true);
-        }
-        double wing=power*(1-.36*Ease((flights.Count-8)/30.0));
-        double rim=radius+2.45*LightScale;
-        if(wing>.05)SparkTip(dst,new XY(Cx+rim*u,Cy+rim*v),wing,tint);
+        double remaining=1-Clamp01((a+s.Drop)/SparkLaunch);
+        double lead=remaining*remaining*1.28;
+        XY ray=SparkImage(SparkRadius(s.Distance,a),angle+lead,s.Side,layer);
+        return Tween(new XY(s.X,s.Y),ray,Ease(1-remaining));
     }
     void SparkTrail(uint* dst,ref Spark s,double t,int star)
     {
-        uint tint=star==1?Warm:Cool;
         double phi=s.Phase+star*Math.PI-Tau*s.Turns;
-        double fade=Ease((1-t)/.052)*Ease((1-s.Drop)/.22);
-        XY tip=new XY(),prev=new XY(),other=new XY();
-        double length=0;
-        for(int k=0;k<48;k++){
-            double a=Math.Max(0,t-k*.00049);
-            if(k>0 && Rate!=0)phi+=Tau*SparkTurns(s.Distance,a,t-(k-1)*.00049);
-            double r=SparkRadius(s.Distance,a);
-            XY spot=SparkImage(r,phi,s.Side,0);
-            XY at=Contract(Tween(new XY(s.X,s.Y),spot,Ease((a+s.Drop)/SparkLaunch)),s.Drop);
-            XY echo=Contract(SparkImage(r,phi,s.Side,1),s.Drop);
-            if(k==0){
-                tip=at;
-                double u=tip.X-Cx,v=tip.Y-Cy;
-                double grazing=Ease((ViewRadius+9-Math.Sqrt(u*u+v*v))/11);
-                GrazingImage(dst,echo,grazing*fade*Ease(a/SparkLaunch)*Ease((r-1.8)/.95),tint);
+        double power=Ease((1-t)/.052)*Ease((1-s.Drop)/.22);
+        double radius=SparkRadius(s.Distance,t);
+        double near=Ease((6.6-radius)/3.6),fall=Ease((t-.90)/.092);
+        double length=74+38*near+47*fall;
+        double width=17.6*(1-.18*near-.28*fall);
+        // Integrate along the same radius-dependent orbit on both sides of
+        // the hot front. Subdivide large deflections in polar image space.
+        XY* path=stackalloc XY[65];
+        double hidden=0;
+        for(int layer=0;layer<=1;layer++){
+            bool second=layer!=0;
+            if(second && t<SparkLaunch)break;
+            XY tip=SparkImage(radius,phi,s.Side,layer);
+            double x=tip.X-Cx,y=tip.Y-Cy;
+            if(!second)hidden=Ease((ViewRadius+19-Math.Sqrt(x*x+y*y))/19);
+            double strength=second?Math.Max(hidden,.31*Ease((t-SparkLaunch)/.035)):1;
+            if(strength*power<.013)continue;
+            double rim=second?1:Ease((t-.935)/.035);
+            double height=(second?3.4:4.8)*(.80+.20*LightScale);
+            int lo=48,hi=48;
+            path[48]=Rim(Contract(SparkApproach(ref s,t,phi,layer),s.Drop),rim,height);
+            for(int sign=-1;sign<=1;sign+=2){
+                double angle=phi,prev=t,remain=(second?.77:1)*length*(sign<0?.78:.22);
+                int j=48;
+                double dt=Lerp(.00040,.00155,Ease((t-SparkLaunch)/.022));
+                while(j>0 && j<64 && remain>.03){
+                    double a=Clamp01(prev+sign*dt);
+                    if(a==prev)break;
+                    if(Rate!=0)angle-=sign*Tau*SparkTurns(s.Distance,Math.Min(a,prev),Math.Max(a,prev));
+                    XY at=Contract(SparkApproach(ref s,a,angle,layer),s.Drop);
+                    at=Rim(at,rim,height);
+                    XY from=path[j];
+                    double dx=at.X-from.X,dy=at.Y-from.Y,d=Math.Sqrt(dx*dx+dy*dy);
+                    double portion=Math.Min(1,remain/Math.Max(.001,d));
+                    int steps=Math.Max(1,(int)Math.Ceiling(d*portion/2.6));
+                    for(int i=1;i<=steps && j>0 && j<64;i++){
+                        XY v=InterpolateRay(from.X-Cx,from.Y-Cy,at.X-Cx,at.Y-Cy,portion*i/steps);
+                        j+=sign;path[j]=new XY(Cx+v.X,Cy+v.Y);
+                    }
+                    remain-=d;prev=a;
+                }
+                if(sign<0)lo=j;else hi=j;
             }
-            else{
-                double x=prev.X-at.X,y=prev.Y-at.Y;
-                length+=Math.Sqrt(x*x+y*y);
-                if(length>112)break;
-                double power=fade*Ease(1-k/48.0)*Ease(1-length/112);
-                if(a<SparkLaunch)power*=1-Ease((t-SparkLaunch)/.004);
-                SparkLine(dst,prev,at,tint,.84*power);
-                SparkLine(dst,other,echo,tint,.27*power*Ease(a/(SparkLaunch*1.4)));
-            }
-            prev=at;other=echo;
-            if(a==0)break;
+            if(t>.94 && hi>lo)
+                for(int i=lo;i<=hi;i++)path[i]=Swallow(path[i],SampleAt(t),(double)(i-lo)/(hi-lo));
+            Stream(dst,path+lo,hi-lo,width*(second?.64:1),power*strength,star,Ease((t-.68)/.30),second?.52:.1);
         }
-        SparkTip(dst,tip,fade,tint);
     }
     void ContactLight(uint* dst,double now)
     {
