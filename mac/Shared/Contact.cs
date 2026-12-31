@@ -118,7 +118,7 @@ internal sealed unsafe partial class Scene
     void SparkTrail(uint* dst,ref Spark s,double t,int star)
     {
         double phi=s.Phase+star*Math.PI-Tau*s.Turns;
-        double power=Ease((1-t)/.052)*Ease((1-s.Drop)/.22);
+        double phase=CapturePhase(SampleAt(t),s.Drop);
         double radius=SparkRadius(s.Distance,t);
         double near=Ease((6.6-radius)/3.6),fall=Ease((t-.90)/.092);
         double length=74+38*near+47*fall;
@@ -134,7 +134,7 @@ internal sealed unsafe partial class Scene
             double x=tip.X-Cx,y=tip.Y-Cy;
             if(!second)hidden=Ease((ViewRadius+19-Math.Sqrt(x*x+y*y))/19);
             double strength=second?Math.Max(hidden,.31*Ease((t-SparkLaunch)/.035)):1;
-            if(strength*power<.013)continue;
+            if(strength<.013)continue;
             double rim=second?1:Ease((t-.935)/.035);
             double height=(second?3.4:4.8)*(.80+.20*LightScale);
             int lo=48,hi=48;
@@ -161,9 +161,7 @@ internal sealed unsafe partial class Scene
                 }
                 if(sign<0)lo=j;else hi=j;
             }
-            if(t>.94 && hi>lo)
-                for(int i=lo;i<=hi;i++)path[i]=Swallow(path[i],SampleAt(t),(double)(i-lo)/(hi-lo));
-            Stream(dst,path+lo,hi-lo,width*(second?.64:1),power*strength,star,Ease((t-.68)/.30),second?.52:.1);
+            Stream(dst,path+lo,hi-lo,width*(second?.64:1),strength,star,Ease((t-.68)/.30),second?.52:.1,phase);
         }
     }
     void ContactLight(uint* dst,double now)

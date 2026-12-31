@@ -22,25 +22,19 @@ internal sealed unsafe partial class Scene
             uint[] tex=emission[style]??(emission[style]=new uint[RibbonW*RibbonH]);
             for(int x=0;x<RibbonW;x++){
                 double t=x/(RibbonW-1.0);
-                double body=Ease(t/.64)*Ease((1-t)/.36);
-                double tip=Bell((t-.762)/.164);
-                double tail=Ease(t/.54)*Ease((1-t)/.174);
-                double thin=.053+.095*body+.039*tip;
-                // Different transverse velocities leave two fine, diverging
-                // filaments behind a continuous, tapered leading edge.
-                double split=(1-t)*(.49+.14*Math.Sin(7*t));
-                double mid=.057*Math.Sin(t*7)*body;
+                // Match the resident disk knots. Measure backwards from the
+                // luminous front, with a long falloff and a soft nose.
+                double trail=Clamp01(t/.853);
+                double tail=trail*trail*Ease((1-t)/.147);
+                double thin=.038+.118*trail;
                 for(int y=0;y<RibbonH;y++){
-                    double s=2.0*y/(RibbonH-1)-1-mid;
-                    double spine=Bell(s/(.051+.039*tip));
+                    double s=2.0*y/(RibbonH-1)-1;
+                    double spine=Bell(s/(.041+.036*trail));
                     double gas=Bell(s/thin);
-                    double outer=Bell((s-split)/(.041+.030*body));
-                    double inner=Bell((s+split*.76)/.056);
-                    double edgeLight=(.61*outer+.40*inner)*body;
-                    double veil=Bell(s/.42);
-                    double a=tail*(.86*gas+.44*Bell(s/(thin*1.73))+.24*veil+.21*spine)+edgeLight;
-                    double heat=spine*(.42+.59*tip)+tip*gas*.28;
-                    uint c=Mix(edge,vapour,(uint)(230*Clamp01(edgeLight+.69*(1-t)*(1-gas))));
+                    double veil=Bell(s/(.23+.16*trail));
+                    double a=tail*(1.13*gas+.58*veil+.34*spine)+.22*trail*Ease((1-t)/.22)*gas;
+                    double heat=spine*(.33+.62*tail)+.16*gas;
+                    uint c=Mix(edge,vapour,(uint)(206*(1-trail)));
                     c=Mix(c,core,(uint)(256*Clamp01(heat)));
                     tex[y*RibbonW+x]=Scale(c,(uint)(256*Clamp01(a)));
                 }
@@ -60,22 +54,31 @@ internal sealed unsafe partial class Scene
         return new XY(Cx+dx*k,Cy+dy*k);
     }
 
-    XY Swallow(XY p,double q,double u)
+    // Order the crossing along the trail. The emitting material keeps
+    // drawing on both sides until the opaque shadow removes it. Each
+    // trailing sample has its own lag, radius and projected winding.
+    static double CapturePhase(double q,double drop)
     {
-        // The leading end slips behind the shadow first. Outer fibres
-        // follow it on successive frames instead of blinking out together.
-        if(q<.865)return p;
-        double wind=Ease((q-.903+.038*u)/.088);
-        double crossing=Ease((q-.968+.029*u)/.039);
-        double x=p.X-Cx,y=p.Y-Cy;
-        double r=ViewRadius+4+4*(1-u)-12*crossing;
-        double k=Lerp(1,r/Math.Max(.01,Math.Sqrt(x*x+y*y)),wind);
-        return new XY(Cx+x*k,Cy+y*k);
+        return Math.Max(q,.70+.30*drop);
+    }
+    XY Swallow(XY p,double phase,double u)
+    {
+        if(phase<=.855)return p;
+        double x=p.X-Cx,y=p.Y-Cy,d=Math.Max(.01,Math.Sqrt(x*x+y*y));
+        double wind=Ease((phase-.855)/.084);
+        double lag=1-u;
+        double turn=wind*lag*(.16+.56*lag)*si/Math.Sqrt(.052+si*si);
+        double co=Math.Cos(turn),sn=Math.Sin(turn);
+        double remaining=(1-phase)/.066;
+        double delta=remaining-u;
+        double edge=21*delta/Math.Sqrt(1+1.36*delta*delta)-1.1;
+        double r=Lerp(d,ViewRadius+edge,wind);
+        return new XY(Cx+(x*co-y*sn)*r/d,Cy+(y*co+x*sn)*r/d);
     }
 
     // points run from trailing to leading end. No radial sprite is painted
     // at the centre. Derive width and orientation from neighbouring rays.
-    void Stream(uint* dst,XY* points,int n,double width,double power,int style,double red,double behind)
+    void Stream(uint* dst,XY* points,int n,double width,double power,int style,double red,double behind,double phase=0)
     {
         if(power<.009 || n<2)return;
         // A projected caustic can turn inside the width of one strip.
@@ -91,6 +94,8 @@ internal sealed unsafe partial class Scene
                 }
             }
         }
+        if(phase>.855)
+            for(int i=0;i<=n;i++)points[i]=Swallow(points[i],phase,(double)i/n);
         double* span=stackalloc double[65];
         span[0]=0;
         for(int i=1;i<=n;i++){
@@ -99,7 +104,11 @@ internal sealed unsafe partial class Scene
         }
         double total=span[n];
         if(total<.65)return;
-        width*=.40+.60*LightScale;
+        // As the lead passes behind the limb, the remaining exposed
+        // section carries the streak to the crossing. Do not fade a quad.
+        double remaining=Clamp01((1-phase)/.066);
+        double squeeze=Ease((phase-.919)/.033);
+        width*=(.40+.60*LightScale)*(1-.34*squeeze*(1-remaining));
         width=Math.Min(width,3.1+.37*total);
         fixed(uint* tex=emission[style])fixed(uint* hot=emission[style|2]){
             var m=new Material{Tex=tex,Hot=hot,Red=(uint)(236*Clamp01(red)),W=RibbonW,H=RibbonH,
@@ -111,12 +120,14 @@ internal sealed unsafe partial class Scene
                 double tx=b.X-a.X,ty=b.Y-a.Y;
                 double norm=Math.Sqrt(tx*tx+ty*ty);
                 double u=span[i]/total;
-                double w=width*(1.08-.25*u)*(.58+.42*Ease((1-u)/.24));
+                double visible=Math.Min(.85,.85*i/(n*Math.Max(.07,remaining)));
+                double texU=Lerp(u,visible,squeeze);
+                double w=width*(.60+.40*texU);
                 // Pinch the strip where a line of sight reverses direction.
                 double k=w/Math.Max(.001,Math.Max(.89*(span[r]-span[l]),norm));
                 double x=ty*k,y=-tx*k;
-                Vertex va=new Vertex(p.X+x,p.Y+y,u*(RibbonW-1.001),0);
-                Vertex vb=new Vertex(p.X-x,p.Y-y,u*(RibbonW-1.001),RibbonH-1.001);
+                Vertex va=new Vertex(p.X+x,p.Y+y,texU*(RibbonW-1.001),0);
+                Vertex vb=new Vertex(p.X-x,p.Y-y,texU*(RibbonW-1.001),RibbonH-1.001);
                 if(i!=0){
                     Triangle(dst,ref m,pa,pb,va);
                     Triangle(dst,ref m,pb,vb,va);
@@ -139,12 +150,18 @@ internal sealed unsafe partial class Scene
         // Use a finite window of orbital phase. Stretch more as material
         // falls inward, with independent foreshortening on either branch.
         double birth=AtLength(lane,layer,0);
-        double low=c-length*.78;
+        // Recover the actual recent arc length from the same delayed
+        // phase samples as the orbit. Faster parts unspool a longer tail.
+        double now=TimeAt(q);
+        double swept=c-AtLength(lane,layer,SampleAt(Math.Max(0,now-.041)));
+        double moving=Ease(now/.041);
+        length*=Lerp(1,.60+.72*swept/(swept+44),moving);
+        double low=c-length*.88;
         // Curve the still arriving end backward along the entry tangent.
         // The pre-entry bank is unrelated to the motion of the gas.
         double limit=AtLength(lane,layer,SampleAt(TimeAt(q)-.109));
         low=Lerp(low,Math.Max(low,limit),Ease((c-birth)/length));
-        double high=Math.Min(AtLength(lane,layer,SampleAt(Math.Min(1,TimeAt(q)+.052))),c+length*.22);
+        double high=Math.Min(AtLength(lane,layer,SampleAt(Math.Min(1,TimeAt(q)+.052))),c+length*.12);
         if(high-low<.65)return;
         int n=Math.Max(7,Math.Min(60,(int)Math.Ceiling((high-low)/(2.05+1.09*crowd))));
         XY* points=stackalloc XY[61];
@@ -171,12 +188,11 @@ internal sealed unsafe partial class Scene
             }else p=Image(lane,Parameter(start,along,ref cursor),layer);
             if(f.Drop>0)p=Contract(p,f.Drop);
             p=Rim(p,rim,height);
-            p=Swallow(p,q,u);
             points[i]=new XY(p.X+offsetX,p.Y+offsetY);
         }
         double width=(secondary?10.1:17.6)*(1-.18*near-.28*fall)*(1-.34*crowd);
         width*=1+.115*depth+.18*Math.Abs(b.z);
         double behind=secondary?.48:Obscured(b,depth)*.78;
-        Stream(dst,points,n,width,power*(1-.19*crowd),f.Accent?1:0,Ease((q-.68)/.28),behind);
+        Stream(dst,points,n,width,power*(1-.19*crowd),f.Accent?1:0,Ease((q-.68)/.28),behind,CapturePhase(q,f.Drop));
     }
 }

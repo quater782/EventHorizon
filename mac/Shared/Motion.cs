@@ -520,8 +520,13 @@ internal sealed unsafe partial class Scene
         XY b=Image(f.Lane,q,layer);
         if(f.Drop>0){a=Contract(a,f.Drop);b=Contract(b,f.Drop);}
         double rim=secondary?1:Ease((q-.89)/.06);
-        double h=2.4-4*Ease((q-.95)/.05);
+        double h=2.4;
+        double phase=CapturePhase(q,f.Drop);
         a=Rim(a,rim,h);b=Rim(b,rim,h);
+        if(phase>.855){
+            a=Swallow(a,phase,0);
+            b=Swallow(b,phase,1);
+        }
         double dx=b.X-a.X,dy=b.Y-a.Y;
         double length=Math.Sqrt(dx*dx+dy*dy);
         if(length<.4)return;
@@ -552,8 +557,7 @@ internal sealed unsafe partial class Scene
         {
             double depth=Depth(f.Lane,q);
             double redshift=Math.Sqrt(Math.Max(0,1-1/body.r));
-            power=Ease((1-q)/.031)*Math.Min(1,.12+1.13*redshift);
-            if(f.Drop>0)power*=1-Ease((f.Drop-.78)/.22);
+            power=Math.Min(1,.86+.20*redshift);
             double back=Ease((.1-depth)/.96);
             double dx=center.X-Cx,dy=center.Y-Cy;
             double near=Ease((ViewRadius+18-Math.Sqrt(dx*dx+dy*dy))/19)*Ease((body.r-2.2)/.9);
@@ -587,7 +591,7 @@ internal sealed unsafe partial class Scene
             if(heat>.30 && heat<.84 && r>ViewRadius && light<.88) f.Stages|=4; // exterior tidal image
             if(light>.95 && echo>.1 && power>.3) f.Stages|=8;
             if(body.r<3 && body.r>1.45 && q>.55 && power>.3) f.Stages|=16;
-            if(q>.90 && body.r>1 && body.r<1.85 && power<.75 && power>.003) f.Stages|=32;
+            if(q>.961 && body.r>1 && body.r<1.85 && power>.8) f.Stages|=32;
         }
     }
 }
